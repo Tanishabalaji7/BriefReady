@@ -27,7 +27,9 @@ from reportlab.platypus import (
 
 from app.schemas.export import ExportPdfRequest, ExportQuestionItem
 from app.services.analysis_pipeline import (
+    contradiction_topic_for_fields,
     question_urgency_sort_key,
+    synthesize_impact_reason,
     synthesize_missing_question_text,
     synthesize_unclear_question_text,
 )
@@ -639,30 +641,116 @@ def generate_brief_pdf(payload: ExportPdfRequest) -> bytes:
     # 7. Questions Requiring Client Clarification
     add_section_heading("6. Questions Requiring Client Clarification")
 
-    # Safety validation before building PDF: ensure every open U# and M# item has a linked question
-    prepared_questions: list[ExportQuestionItem] = list(payload.questions)
-    covered_ids = {q.related_item_id for q in prepared_questions if q.related_item_id}
+    # Safety validation before building PDF:
+    # - Respect multi-item consolidation via related_item_ids AND paired contradiction topics.
+    # - Never synthesize a duplicate question for the second half of an already-covered conflict.
+    # - Ensure every open U# and M# item is covered by at least one question.
     unresolved_by_id = {u.id: u for u in payload.unresolved_items}
     missing_by_id = {m.id: m for m in payload.missing_decisions}
 
+    pdf_contradiction_groups: dict[str, list[str]] = {}
     for u in payload.unresolved_items:
-        if u.id not in covered_ids:
-            q_text = synthesize_unclear_question_text(
-                u.ambiguity_tag,
-                u.evidence_phrase or u.requirement,
-                u.requirement,
+        if u.ambiguity_tag.lower() == "contradiction":
+            topic = contradiction_topic_for_fields(
+                u.evidence_phrase, u.requirement, u.explanation
             )
+            if topic is not None:
+                pdf_contradiction_groups.setdefault(topic, []).append(u.id)
+
+    prepared_questions: list[ExportQuestionItem] = []
+    covered_ids: set[str] = set()
+
+    def _collect_question_links(q: ExportQuestionItem) -> list[str]:
+        links: list[str] = []
+        if q.related_item_id:
+            links.append(q.related_item_id)
+        for extra in q.related_item_ids:
+            if extra and extra not in links:
+                links.append(extra)
+        # Expand paired contradiction topics so a single conflict question covers both halves
+        for lid in list(links):
+            u_ref = unresolved_by_id.get(lid)
+            if u_ref and u_ref.ambiguity_tag.lower() == "contradiction":
+                topic = contradiction_topic_for_fields(
+                    u_ref.evidence_phrase, u_ref.requirement, u_ref.explanation
+                )
+                if topic is not None:
+                    for peer_id in pdf_contradiction_groups.get(topic, []):
+                        if peer_id not in links:
+                            links.append(peer_id)
+        return links
+
+    for q in payload.questions:
+        links = _collect_question_links(q)
+        if links and all(lid in covered_ids for lid in links):
+            # Already fully covered by an earlier consolidated question (e.g. paired contradiction)
+            continue
+        covered_ids.update(links)
+        primary_id = links[0] if links else q.related_item_id
+        prepared_questions.append(
+            q.model_copy(
+                update={
+                    "related_item_id": primary_id,
+                    "related_item_ids": links,
+                }
+            )
+        )
+
+    for u in payload.unresolved_items:
+        if u.id in covered_ids:
+            continue
+        if u.ambiguity_tag.lower() == "contradiction":
+            topic = contradiction_topic_for_fields(
+                u.evidence_phrase, u.requirement, u.explanation
+            )
+            peer_ids = (
+                pdf_contradiction_groups.get(topic, [u.id])
+                if topic is not None
+                else [u.id]
+            )
+            group_ids = [uid for uid in peer_ids if uid not in covered_ids]
+            if not group_ids:
+                continue
+            phrases = [
+                f'"{unresolved_by_id[uid].evidence_phrase or unresolved_by_id[uid].requirement}"'
+                for uid in group_ids[:3]
+            ]
+            phrases_summary = " vs. ".join(phrases)
+            q_text = f"Which statement is final — {phrases_summary}?"
+            q_reason = synthesize_impact_reason(
+                "Contradiction", phrases_summary, u.explanation
+            )
+            covered_ids.update(group_ids)
             prepared_questions.append(
                 ExportQuestionItem(
                     id=f"Q{len(prepared_questions) + 1}",
                     question=q_text,
-                    related_item_id=u.id,
+                    related_item_id=group_ids[0],
+                    related_item_ids=group_ids,
                     priority=1,
-                    category=u.ambiguity_tag,
-                    reason=u.explanation,
+                    category="Contradiction",
+                    reason=q_reason,
                 )
             )
-            covered_ids.add(u.id)
+            continue
+
+        q_text = synthesize_unclear_question_text(
+            u.ambiguity_tag,
+            u.evidence_phrase or u.requirement,
+            u.requirement,
+        )
+        prepared_questions.append(
+            ExportQuestionItem(
+                id=f"Q{len(prepared_questions) + 1}",
+                question=q_text,
+                related_item_id=u.id,
+                related_item_ids=[u.id],
+                priority=1,
+                category=u.ambiguity_tag,
+                reason=u.explanation,
+            )
+        )
+        covered_ids.add(u.id)
 
     for m in payload.missing_decisions:
         if m.id not in covered_ids:
@@ -672,6 +760,7 @@ def generate_brief_pdf(payload: ExportPdfRequest) -> bytes:
                     id=f"Q{len(prepared_questions) + 1}",
                     question=q_text,
                     related_item_id=m.id,
+                    related_item_ids=[m.id],
                     priority=1,
                     category="Missing Decision",
                     reason=m.why_it_matters,
@@ -735,7 +824,8 @@ def generate_brief_pdf(payload: ExportPdfRequest) -> bytes:
             q_body = f"<b>{_safe(q.question)}</b>"
             if q.reason:
                 q_body += f"<br/><font color='#475569'>Reason: {_safe(q.reason)}</font>"
-            linked_label = _safe(q.related_item_id) if q.related_item_id else "—"
+            display_links = q.related_item_ids or ([q.related_item_id] if q.related_item_id else [])
+            linked_label = _safe(", ".join(display_links)) if display_links else "—"
             q_rows.append(
                 [
                     Paragraph(f"<b>P{idx}</b>", styles["table_cell"]),

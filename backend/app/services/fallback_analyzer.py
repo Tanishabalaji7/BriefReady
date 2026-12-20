@@ -569,7 +569,10 @@ def _extract_confirmed_items(text: str, unclear_spans: list[tuple[int, int]]) ->
             # Never matches existing-site complaints like "Our old website is slow and ugly."
             subj_web = re.search(
                 r"\b((?:the|our|my)\s+(?:website|web\s+app|online\s+store|portal))\s+"
-                r"(?:should\s+be\s+(?:ready|live|launched|built|completed)|must\s+(?:go\s+live|be\s+ready)|will\s+be\s+ready)\b",
+                r"(?:should\s+(?:be\s+(?:ready|live|launched|built|completed)|launch|go\s+live)|"
+                r"must\s+(?:go\s+live|be\s+ready|launch)|"
+                r"needs?\s+to\s+(?:be\s+(?:ready|live|launched|built|completed)|launch|go\s+live)|"
+                r"will\s+be\s+ready|is\s+needed)\b",
                 text,
                 re.IGNORECASE,
             )

@@ -1161,3 +1161,77 @@ def test_gemini_client_cache_is_bounded_and_hashes_keys():
 
     gemini_analyzer.clear_gemini_client_cache()
 
+
+def test_supplied_inr_timeline_input_preserves_confirmed_website_unapproved_and_single_contradiction_question():
+    supplied_input = (
+        "Our budget is ₹25,000. The website should be ready within 10 days. "
+        "Actually, we may need 30 days."
+    )
+    res = run_analysis_pipeline(supplied_input, _make_settings(api_key=""))
+
+    # Draft Confirmed includes BOTH explicit budget and explicit website deliverable, both unapproved
+    assert len(res.confirmed) == 2
+    assert all(c.approved is False for c in res.confirmed)
+    assert any("25,000" in c.requirement for c in res.confirmed)
+    assert any("website" in c.requirement.lower() for c in res.confirmed)
+
+    # Both contradictory timeline statements preserved under Unclear
+    contras = [u for u in res.unclear if u.ambiguity_tag == "Contradiction"]
+    assert len(contras) == 2
+    assert {supplied_input[u.start : u.end] for u in contras} == {
+        "ready within 10 days",
+        "need 30 days",
+    }
+
+    # Exactly ONE consolidated P1 Contradiction question linking both U1 and U2
+    contra_qs = [q for q in res.questions if q.category == "Contradiction"]
+    assert len(contra_qs) == 1
+    assert contra_qs[0].priority == 1
+    assert contra_qs[0].related_item_id == contras[0].id
+    assert contra_qs[0].related_item_ids == [contras[0].id, contras[1].id]
+
+    # Unresolved scope decisions remain separate Missing items (no false budget Missing item)
+    assert len(res.missing) >= 2
+    assert not any("budget" in m.decision.lower() for m in res.missing)
+    assert any("page" in m.decision.lower() for m in res.missing)
+
+
+def test_contradiction_consolidation_pairs_currency_symbols_and_keeps_independent_conflicts_separate():
+    text = (
+        "Option A: ₹25,000 in React, launch next week. "
+        "Option B: ₹50,000 in WordPress, launch June 15. "
+        "Also, target audience is B2B only; actually B2C consumers only."
+    )
+    raw = RawAnalysisOutput(
+        confirmed=[],
+        unclear=[
+            # Currency symbol at start of evidence_phrase without the word "budget"
+            RawUnclearItem(id="U1", requirement="Amount A", evidence_phrase="₹25,000", ambiguity_tag="Contradiction", explanation="Conflicts with ₹50,000."),
+            RawUnclearItem(id="U2", requirement="Amount B", evidence_phrase="₹50,000", ambiguity_tag="Contradiction", explanation="Conflicts with ₹25,000."),
+            RawUnclearItem(id="U3", requirement="Stack A", evidence_phrase="React", ambiguity_tag="Contradiction", explanation="Conflicts with WordPress."),
+            RawUnclearItem(id="U4", requirement="Stack B", evidence_phrase="WordPress", ambiguity_tag="Contradiction", explanation="Conflicts with React."),
+            RawUnclearItem(id="U5", requirement="Date A", evidence_phrase="launch next week", ambiguity_tag="Contradiction", explanation="Conflicts with June 15."),
+            RawUnclearItem(id="U6", requirement="Date B", evidence_phrase="launch June 15", ambiguity_tag="Contradiction", explanation="Conflicts with next week."),
+            # Two independent uncategorized contradictions NOT sharing a predefined domain
+            RawUnclearItem(id="U7", requirement="Audience B2B", evidence_phrase="B2B only", ambiguity_tag="Contradiction", explanation="Conflicts with B2C."),
+            RawUnclearItem(id="U8", requirement="Audience B2C", evidence_phrase="B2C consumers only", ambiguity_tag="Contradiction", explanation="Conflicts with B2B."),
+        ],
+        missing=[],
+        questions=[
+            RawQuestionItem(id="Q1", question="Is the budget ₹25,000 or ₹50,000?", related_item_id="U1", priority=1, reason="Wrong budget causes scope overrun.", category="Contradiction"),
+            RawQuestionItem(id="Q2", question="Duplicate budget question for U2?", related_item_id="U2", priority=2, reason="Duplicate.", category="Contradiction"),
+            RawQuestionItem(id="Q3", question="Should we build in React or WordPress?", related_item_id="U3", priority=1, reason="Wrong stack causes total rework.", category="Contradiction"),
+            RawQuestionItem(id="Q4", question="Launch next week or June 15?", related_item_id="U5", priority=1, reason="Timeline shifts staffing.", category="Contradiction"),
+            RawQuestionItem(id="Q5", question="Is the target audience B2B or B2C?", related_item_id="U7", related_item_ids=["U7", "U8"], priority=1, reason="Target audience changes messaging and UX.", category="Contradiction"),
+        ],
+    )
+    res = verify_and_normalize_analysis(text, raw, analysis_mode="gemini")
+    contra_qs = [q for q in res.questions if q.category == "Contradiction"]
+    # Exactly 4 independent contradiction questions: Budget (U1,U2), Tech (U3,U4), Timeline (U5,U6), Audience (U7,U8)
+    assert len(contra_qs) == 4
+    link_sets = [set(q.related_item_ids) for q in contra_qs]
+    assert {"U1", "U2"} in link_sets
+    assert {"U3", "U4"} in link_sets
+    assert {"U5", "U6"} in link_sets
+    assert {"U7", "U8"} in link_sets
+

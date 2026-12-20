@@ -169,6 +169,11 @@ export function BriefEditorPanel({
           id: q.id,
           question: q.question,
           related_item_id: q.related_item_id || null,
+          related_item_ids: Array.isArray(q.related_item_ids)
+            ? q.related_item_ids
+            : q.related_item_id
+              ? [q.related_item_id]
+              : [],
           priority: q.priority,
           category: q.category,
           reason: q.reason,

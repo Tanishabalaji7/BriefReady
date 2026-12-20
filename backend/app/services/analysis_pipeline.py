@@ -418,21 +418,30 @@ def _is_visual_subjective(item: UnclearItem) -> bool:
     return bool(_VISUAL_SUBJECTIVE_RE.search(f"{item.evidence_phrase} {item.requirement}"))
 
 
-def _contradiction_topic(item: UnclearItem) -> str:
-    combined = f"{item.evidence_phrase} {item.requirement} {item.explanation}".lower()
+def contradiction_topic_for_fields(
+    evidence_phrase: Optional[str],
+    requirement: str,
+    explanation: str = "",
+) -> Optional[str]:
+    """Classify a contradiction item into its conflict domain for safe pairing.
+
+    Returns None for uncategorized/general contradictions so genuinely independent
+    conflicts are never accidentally merged unless explicitly linked via related_item_ids.
+    """
+    combined = f"{evidence_phrase or ''} {requirement} {explanation}".lower()
     if re.search(
-        r"\b(?:budget|cost|price|₹|rs\.?|inr|\$|€|£|usd|eur|gbp|lakh|crore)\b",
+        r"(?:₹|\$|€|£|\b(?:budget|cost|price|rs\.?|inr|usd|eur|gbp|lakh|lakhs|lac|crore|crores)\b)",
         combined,
     ):
         return "budget"
     if re.search(
-        r"\b(?:launch|deadline|date|week|month|day|days|june|july|january|february|march|"
+        r"\b(?:launch|deadline|date|week|weeks|month|months|day|days|june|july|january|february|march|"
         r"april|may|august|september|october|november|december|timeline|ready|live|tomorrow)\b",
         combined,
     ):
         return "timeline"
     if re.search(
-        r"\b(?:react|wordpress|vue|angular|next\.?js|shopify|webflow|django|flask|node|ios|android)\b",
+        r"\b(?:react|wordpress|vue|angular|next\.?js|shopify|webflow|django|flask|node|ios|android|flutter)\b",
         combined,
     ):
         return "technology"
@@ -441,7 +450,13 @@ def _contradiction_topic(item: UnclearItem) -> str:
     for feat in ("login", "payment", "payments", "blog", "mobile app", "checkout", "e-commerce", "ecommerce"):
         if feat in combined:
             return f"feature:{feat}"
-    return "general"
+    return None
+
+
+def _contradiction_topic(item: UnclearItem) -> Optional[str]:
+    return contradiction_topic_for_fields(
+        item.evidence_phrase, item.requirement, item.explanation
+    )
 
 
 def synthesize_unclear_question_text(
@@ -821,7 +836,8 @@ def verify_and_normalize_analysis(
     for u in unclear:
         if u.ambiguity_tag == "Contradiction":
             topic = _contradiction_topic(u)
-            contradiction_groups.setdefault(topic, []).append(u.id)
+            if topic is not None:
+                contradiction_groups.setdefault(topic, []).append(u.id)
 
     design_missing_ids = [
         m.id
@@ -842,9 +858,10 @@ def verify_and_normalize_analysis(
                 u = unclear_by_id[item_id]
                 if u.ambiguity_tag == "Contradiction":
                     topic = _contradiction_topic(u)
-                    for peer_id in contradiction_groups.get(topic, []):
-                        if peer_id not in expanded:
-                            expanded.append(peer_id)
+                    if topic is not None:
+                        for peer_id in contradiction_groups.get(topic, []):
+                            if peer_id not in expanded:
+                                expanded.append(peer_id)
                 elif _is_visual_subjective(u) and len(aesthetic_group_ids) > 1:
                     for peer_id in aesthetic_group_ids:
                         if peer_id not in expanded:
@@ -956,7 +973,8 @@ def verify_and_normalize_analysis(
 
         if u_item.ambiguity_tag == "Contradiction":
             topic = _contradiction_topic(u_item)
-            group_ids = [uid for uid in contradiction_groups.get(topic, [u_item.id]) if uid not in covered_ids]
+            peer_ids = contradiction_groups.get(topic, [u_item.id]) if topic is not None else [u_item.id]
+            group_ids = [uid for uid in peer_ids if uid not in covered_ids]
             if not group_ids:
                 continue
             phrases = [f'"{unclear_by_id[uid].evidence_phrase}"' for uid in group_ids[:3]]

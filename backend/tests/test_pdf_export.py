@@ -243,3 +243,141 @@ def test_export_pdf_rejects_empty_original_request():
     )
     assert res.status_code == 422
 
+
+def test_export_pdf_consolidates_paired_contradiction_without_duplicate_p2_and_preserves_independent_conflicts():
+    # Exact supplied input: U1 + U2 paired timeline contradiction must produce ONE P1 question linking U1, U2
+    # (even if related_item_ids is omitted or empty, e.g. from legacy payloads)
+    supplied_input = (
+        "Our budget is ₹25,000. The website should be ready within 10 days. "
+        "Actually, we may need 30 days."
+    )
+    payload = {
+        "project_title": "INR Budget & Timeline Conflict Brief",
+        "original_request": supplied_input,
+        "analysis_mode": "gemini",
+        "approved_requirements": [
+            {
+                "id": "C1",
+                "requirement": "Project budget of ₹25,000",
+                "evidence_phrase": "budget is ₹25,000",
+                "source_type": "original",
+            }
+        ],
+        "deliverables": [],
+        "unresolved_items": [
+            {
+                "id": "U1",
+                "requirement": "Conflicting delivery timeline (within 10 days)",
+                "evidence_phrase": "ready within 10 days",
+                "ambiguity_tag": "Contradiction",
+                "explanation": "Conflicts with 30 days.",
+            },
+            {
+                "id": "U2",
+                "requirement": "Conflicting delivery timeline (30 days)",
+                "evidence_phrase": "may need 30 days",
+                "ambiguity_tag": "Contradiction",
+                "explanation": "Conflicts with 10 days.",
+            },
+        ],
+        "missing_decisions": [
+            {
+                "id": "M1",
+                "decision": "Required website pages",
+                "why_it_matters": "Page count determines scope.",
+            }
+        ],
+        "questions": [
+            {
+                "id": "Q1",
+                "question": "Should we plan for a 10-day delivery deadline or a 30-day timeline?",
+                "related_item_id": "U1",
+                "related_item_ids": ["U1", "U2"],
+                "priority": 1,
+                "category": "Contradiction",
+                "reason": "Timeline changes scheduling and effort.",
+            }
+        ],
+    }
+
+    res = client.post("/api/export-pdf", json=payload)
+    assert res.status_code == 200
+    text = "\n".join(p.extract_text() or "" for p in PdfReader(BytesIO(res.content)).pages)
+
+    # Both contradiction evidence phrases preserved in Unresolved section
+    assert "ready within 10 days" in text
+    assert "may need 30 days" in text
+    # Single consolidated P1 contradiction question linking U1, U2 — NO duplicate P2 question
+    assert "P1 U1, U2 Contradiction Should we plan for a 10-day delivery deadline or a 30-day timeline?" in text
+    assert 'Which option is final regarding "may need 30 days"' not in text
+    assert "P2 M1 Missing Decision" in text
+    # Only explicitly approved C1 appears in Approved Scope; unapproved website deliverable is not auto-approved
+    assert "Project budget of" in text
+
+    # Also verify legacy payload omitting related_item_ids still consolidates U1 & U2 cleanly
+    legacy_payload = {
+        **payload,
+        "questions": [
+            {
+                "id": "Q1",
+                "question": "Should we plan for a 10-day delivery deadline or a 30-day timeline?",
+                "related_item_id": "U1",
+                "priority": 1,
+                "category": "Contradiction",
+                "reason": "Timeline changes scheduling.",
+            }
+        ],
+    }
+    res_legacy = client.post("/api/export-pdf", json=legacy_payload)
+    assert res_legacy.status_code == 200
+    text_legacy = "\n".join(p.extract_text() or "" for p in PdfReader(BytesIO(res_legacy.content)).pages)
+    assert "P1 U1, U2 Contradiction" in text_legacy
+    assert 'Which option is final regarding "may need 30 days"' not in text_legacy
+
+    # Verify independent contradictions (budget + technology) stay separate questions in PDF
+    independent_payload = {
+        "project_title": "Independent Contradictions Brief",
+        "original_request": "Budget ₹25,000 or ₹50,000. Build in React or WordPress.",
+        "analysis_mode": "gemini",
+        "approved_requirements": [],
+        "deliverables": [],
+        "unresolved_items": [
+            {
+                "id": "U1",
+                "requirement": "Budget option 1",
+                "evidence_phrase": "₹25,000",
+                "ambiguity_tag": "Contradiction",
+                "explanation": "Conflicts with ₹50,000.",
+            },
+            {
+                "id": "U2",
+                "requirement": "Budget option 2",
+                "evidence_phrase": "₹50,000",
+                "ambiguity_tag": "Contradiction",
+                "explanation": "Conflicts with ₹25,000.",
+            },
+            {
+                "id": "U3",
+                "requirement": "Tech option 1",
+                "evidence_phrase": "React",
+                "ambiguity_tag": "Contradiction",
+                "explanation": "Conflicts with WordPress.",
+            },
+            {
+                "id": "U4",
+                "requirement": "Tech option 2",
+                "evidence_phrase": "WordPress",
+                "ambiguity_tag": "Contradiction",
+                "explanation": "Conflicts with React.",
+            },
+        ],
+        "missing_decisions": [],
+        "questions": [],  # Let PDF safety synthesis generate consolidated questions
+    }
+    res_ind = client.post("/api/export-pdf", json=independent_payload)
+    assert res_ind.status_code == 200
+    text_ind = "\n".join(p.extract_text() or "" for p in PdfReader(BytesIO(res_ind.content)).pages)
+    assert "P1 U1, U2 Contradiction" in text_ind
+    assert "P2 U3, U4 Contradiction" in text_ind
+    assert "P3" not in text_ind
+
