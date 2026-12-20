@@ -1,5 +1,5 @@
 import React from 'react';
-import { Moon, RotateCcw, Sun } from 'lucide-react';
+import { History, Moon, RotateCcw, Sun } from 'lucide-react';
 
 export function TopNav({
   theme,
@@ -7,6 +7,7 @@ export function TopNav({
   hasAnalysis,
   analysisMode,
   onReset,
+  onOpenHistory,
 }) {
   return (
     <header className="top-nav">
@@ -32,6 +33,16 @@ export function TopNav({
               {analysisMode === 'gemini' ? 'Gemini AI Mode' : 'Fallback Mode'}
             </span>
           )}
+
+          <button
+            type="button"
+            className="nav-btn"
+            onClick={onOpenHistory}
+            data-testid="history-toggle-btn"
+          >
+            <History size={15} aria-hidden="true" />
+            History
+          </button>
 
           {hasAnalysis && (
             <button

@@ -15,6 +15,8 @@ from app.config import configure_logging, get_settings
 from app.routes.analyze import router as analyze_router
 from app.routes.export import router as export_router
 from app.routes.health import router as health_router
+from app.routes.history import router as history_router
+from app.services.history_store import init_history_db
 
 _DEFAULT_FRONTEND_DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
 
@@ -41,7 +43,7 @@ def create_app() -> FastAPI:
         CORSMiddleware,
         allow_origins=settings.allowed_origins,
         allow_credentials=False,
-        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type", "Accept"],
         expose_headers=["Content-Disposition"],
     )
@@ -66,9 +68,11 @@ def create_app() -> FastAPI:
             },
         )
 
+    init_history_db()
     app.include_router(health_router)
     app.include_router(analyze_router)
     app.include_router(export_router)
+    app.include_router(history_router)
 
     frontend_dist = _resolve_frontend_dist()
     if frontend_dist is not None:

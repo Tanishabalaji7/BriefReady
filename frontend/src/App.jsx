@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { TopNav } from './components/TopNav';
 import { InputStage } from './components/InputStage';
 import { AnalysisSummaryBar } from './components/AnalysisSummaryBar';
@@ -6,8 +6,24 @@ import { OriginalRequestPane } from './components/OriginalRequestPane';
 import { AnalysisColumns } from './components/AnalysisColumns';
 import { QuestionsPanel } from './components/QuestionsPanel';
 import { BriefEditorPanel } from './components/BriefEditorPanel';
+import { HistoryDrawer } from './components/HistoryDrawer';
 import { useTheme } from './hooks/useTheme';
-import { analyzeClientRequest } from './services/api';
+import {
+  analyzeClientRequest,
+  getHistoryItem,
+  saveHistoryAnalysis,
+  updateHistoryItem,
+} from './services/api';
+import { verifyReloadedItems } from './utils/evidenceCheck';
+
+const SAVE_HISTORY_KEY = 'briefready_save_history';
+
+function deriveHistoryStatus(confirmed, unclear, missing) {
+  const hasApproved = confirmed.some((item) => item.approved);
+  return hasApproved && unclear.length === 0 && missing.length === 0
+    ? 'approved'
+    : 'in_review';
+}
 
 export default function App() {
   const { theme, toggleTheme } = useTheme();
@@ -18,7 +34,7 @@ export default function App() {
   const [validationError, setValidationError] = useState('');
   const [apiError, setApiError] = useState('');
 
-  // Active session analysis state (preserved strictly in memory during session)
+  // Active session analysis state
   const [analysis, setAnalysis] = useState(null);
   const [confirmedItems, setConfirmedItems] = useState([]);
   const [unclearItems, setUnclearItems] = useState([]);
@@ -34,6 +50,87 @@ export default function App() {
   const [projectTitle, setProjectTitle] = useState('Client Project Brief');
   const [summaryNotes, setSummaryNotes] = useState('');
   const [deliverables, setDeliverables] = useState([]);
+
+  // Analysis History state
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [activeHistoryId, setActiveHistoryId] = useState(null);
+  const [pendingDuplicate, setPendingDuplicate] = useState(null);
+  const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
+  const [saveHistoryEnabled, setSaveHistoryEnabled] = useState(() => {
+    try {
+      const saved = window.localStorage.getItem(SAVE_HISTORY_KEY);
+      if (saved === 'false') return false;
+    } catch {
+      // localStorage unavailable
+    }
+    return true;
+  });
+
+  const skipBriefAutoSyncRef = useRef(false);
+
+  const handleToggleSaveHistory = (enabled) => {
+    setSaveHistoryEnabled(enabled);
+    try {
+      window.localStorage.setItem(SAVE_HISTORY_KEY, String(enabled));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const persistHistoryUpdate = async (
+    historyId,
+    nextConfirmed,
+    nextUnclear,
+    nextMissing,
+    nextQuestions,
+    nextTitle = projectTitle,
+    nextNotes = summaryNotes,
+    nextDeliverables = deliverables
+  ) => {
+    if (!saveHistoryEnabled || !historyId) return;
+    try {
+      await updateHistoryItem(historyId, {
+        approvals_json: {
+          confirmed_items: nextConfirmed,
+          unclear_items: nextUnclear,
+          missing_items: nextMissing,
+          questions: nextQuestions,
+          project_title: nextTitle,
+          summary_notes: nextNotes,
+          deliverables: nextDeliverables,
+        },
+        status: deriveHistoryStatus(nextConfirmed, nextUnclear, nextMissing),
+      });
+      setHistoryRefreshKey((k) => k + 1);
+    } catch {
+      // Non-blocking persistence error; active UI state remains intact
+    }
+  };
+
+  // Debounced auto-save when the user edits brief fields (title, notes, deliverables)
+  useEffect(() => {
+    if (!saveHistoryEnabled || !activeHistoryId || !analysis) return;
+    if (skipBriefAutoSyncRef.current) {
+      skipBriefAutoSyncRef.current = false;
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      persistHistoryUpdate(
+        activeHistoryId,
+        confirmedItems,
+        unclearItems,
+        missingItems,
+        questions,
+        projectTitle,
+        summaryNotes,
+        deliverables
+      );
+    }, 350);
+
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectTitle, summaryNotes, deliverables]);
 
   const handleChangeText = (value) => {
     setRawText(value);
@@ -59,21 +156,22 @@ export default function App() {
         approved: false,
         source_type: 'original',
       }));
+      const nextUnclear = data.unclear || [];
+      const nextMissing = data.missing || [];
+      const nextQuestions = data.questions || [];
+      const originalText = data.original_text ?? rawText;
 
+      skipBriefAutoSyncRef.current = true;
       setAnalysis({
-        originalText: data.original_text ?? rawText,
+        originalText,
         droppedCount: data.dropped_count ?? 0,
         analysisMode: data.analysis_mode || 'fallback',
         fallbackReason: data.fallback_reason || null,
       });
-      const nextUnclear = data.unclear || [];
-      const nextMissing = data.missing || [];
-
       setConfirmedItems(originalConfirmed);
       setUnclearItems(nextUnclear);
       setMissingItems(nextMissing);
-      setQuestions(data.questions || []);
-      // Default to Confirmed unless there are no Confirmed items and Unclear has items
+      setQuestions(nextQuestions);
       setActiveTab(
         originalConfirmed.length > 0 || nextUnclear.length === 0 ? 'confirmed' : 'unclear'
       );
@@ -82,6 +180,43 @@ export default function App() {
       setProjectTitle('Client Project Brief');
       setSummaryNotes('');
       setDeliverables([]);
+
+      const initialApprovals = {
+        confirmed_items: originalConfirmed,
+        unclear_items: nextUnclear,
+        missing_items: nextMissing,
+        questions: nextQuestions,
+        project_title: 'Client Project Brief',
+        summary_notes: '',
+        deliverables: [],
+      };
+
+      if (saveHistoryEnabled) {
+        try {
+          if (pendingDuplicate?.id) {
+            await updateHistoryItem(pendingDuplicate.id, {
+              result_json: data,
+              approvals_json: initialApprovals,
+              status: 'in_review',
+            });
+            setActiveHistoryId(pendingDuplicate.id);
+          } else {
+            const saved = await saveHistoryAnalysis({
+              original_text: originalText,
+              result_json: data,
+              approvals_json: initialApprovals,
+              status: 'in_review',
+            });
+            setActiveHistoryId(saved.id);
+          }
+          setHistoryRefreshKey((k) => k + 1);
+        } catch {
+          // Do not block workspace display if history server save fails
+        }
+      } else {
+        setActiveHistoryId(null);
+      }
+      setPendingDuplicate(null);
     } catch (err) {
       setApiError(
         err?.message || 'Analysis failed unexpectedly. Please check your connection and retry.'
@@ -105,6 +240,110 @@ export default function App() {
     setDeliverables([]);
     setSummaryNotes('');
     setProjectTitle('Client Project Brief');
+    setActiveHistoryId(null);
+    setPendingDuplicate(null);
+  };
+
+  const handleOpenHistoryItem = async (historyId) => {
+    try {
+      const record = await getHistoryItem(historyId);
+      setIsHistoryOpen(false);
+
+      // Freshly duplicated record with no results yet -> load into input box and prompt user
+      if (!record.result_json) {
+        setAnalysis(null);
+        setRawText(record.original_text || '');
+        setConfirmedItems([]);
+        setUnclearItems([]);
+        setMissingItems([]);
+        setQuestions([]);
+        setActiveHistoryId(null);
+        setPendingDuplicate({ id: record.id, title: record.title });
+        setValidationError('');
+        setApiError('');
+        return;
+      }
+
+      const result = record.result_json;
+      const approvals = record.approvals_json || {};
+      const originalText = record.original_text;
+
+      const rawConfirmed = Array.isArray(approvals.confirmed_items)
+        ? approvals.confirmed_items
+        : (result.confirmed || []).map((item) => ({
+            ...item,
+            approved: Boolean(item.approved),
+            source_type: item.source_type || 'original',
+          }));
+      const rawUnclear = Array.isArray(approvals.unclear_items)
+        ? approvals.unclear_items
+        : result.unclear || [];
+      const nextMissing = Array.isArray(approvals.missing_items)
+        ? approvals.missing_items
+        : result.missing || [];
+      const nextQuestions = Array.isArray(approvals.questions)
+        ? approvals.questions
+        : result.questions || [];
+
+      // Verify every saved evidence phrase still matches original_text on reload
+      const verifiedConfirmed = verifyReloadedItems(originalText, rawConfirmed);
+      const verifiedUnclear = verifyReloadedItems(originalText, rawUnclear);
+
+      skipBriefAutoSyncRef.current = true;
+      setRawText(originalText);
+      setAnalysis({
+        originalText,
+        droppedCount: result.dropped_count ?? 0,
+        analysisMode: result.analysis_mode || 'fallback',
+        fallbackReason: result.fallback_reason || null,
+      });
+      setConfirmedItems(verifiedConfirmed);
+      setUnclearItems(verifiedUnclear);
+      setMissingItems(nextMissing);
+      setQuestions(nextQuestions);
+      setProjectTitle(approvals.project_title || record.title || 'Client Project Brief');
+      setSummaryNotes(approvals.summary_notes || '');
+      setDeliverables(Array.isArray(approvals.deliverables) ? approvals.deliverables : []);
+      setActiveTab(
+        verifiedConfirmed.length > 0 || verifiedUnclear.length === 0 ? 'confirmed' : 'unclear'
+      );
+      setSelectedItemId(null);
+      setSelectionSource(null);
+      setActiveHistoryId(record.id);
+      setPendingDuplicate(null);
+    } catch (err) {
+      setApiError(err?.message || 'Unable to load the selected history item.');
+      setIsHistoryOpen(false);
+    }
+  };
+
+  const handleDuplicatedItem = (createdCopy) => {
+    setIsHistoryOpen(false);
+    setAnalysis(null);
+    setRawText(createdCopy.original_text || '');
+    setConfirmedItems([]);
+    setUnclearItems([]);
+    setMissingItems([]);
+    setQuestions([]);
+    setActiveHistoryId(null);
+    setPendingDuplicate({ id: createdCopy.id, title: createdCopy.title });
+    setValidationError('');
+    setApiError('');
+    setHistoryRefreshKey((k) => k + 1);
+  };
+
+  const handleDeletedHistoryId = (deletedId) => {
+    if (activeHistoryId === deletedId) {
+      setActiveHistoryId(null);
+    }
+    if (pendingDuplicate?.id === deletedId) {
+      setPendingDuplicate(null);
+    }
+  };
+
+  const handleClearedAllHistory = () => {
+    setActiveHistoryId(null);
+    setPendingDuplicate(null);
   };
 
   const handleSelectCard = (itemId) => {
@@ -125,18 +364,30 @@ export default function App() {
   };
 
   const handleToggleApproveConfirmed = (itemId) => {
-    setConfirmedItems((prev) =>
-      prev.map((item) =>
-        item.id === itemId ? { ...item, approved: !item.approved } : item
-      )
+    const nextConfirmed = confirmedItems.map((item) =>
+      item.id === itemId ? { ...item, approved: !item.approved } : item
+    );
+    setConfirmedItems(nextConfirmed);
+    persistHistoryUpdate(
+      activeHistoryId,
+      nextConfirmed,
+      unclearItems,
+      missingItems,
+      questions
     );
   };
 
   const handleEditApprovedRequirement = (itemId, updatedText) => {
-    setConfirmedItems((prev) =>
-      prev.map((item) =>
-        item.id === itemId ? { ...item, requirement: updatedText } : item
-      )
+    const nextConfirmed = confirmedItems.map((item) =>
+      item.id === itemId ? { ...item, requirement: updatedText } : item
+    );
+    setConfirmedItems(nextConfirmed);
+    persistHistoryUpdate(
+      activeHistoryId,
+      nextConfirmed,
+      unclearItems,
+      missingItems,
+      questions
     );
   };
 
@@ -153,11 +404,22 @@ export default function App() {
       client_answer: clientAnswer,
     };
 
-    setUnclearItems((prev) => prev.filter((item) => item.id !== unclearItem.id));
-    setConfirmedItems((prev) => [...prev, promoted]);
-    setQuestions((prev) => prev.filter((q) => q.related_item_id !== unclearItem.id));
+    const nextUnclear = unclearItems.filter((item) => item.id !== unclearItem.id);
+    const nextConfirmed = [...confirmedItems, promoted];
+    const nextQuestions = questions.filter((q) => q.related_item_id !== unclearItem.id);
+
+    setUnclearItems(nextUnclear);
+    setConfirmedItems(nextConfirmed);
+    setQuestions(nextQuestions);
     setSelectedItemId(newId);
     setSelectionSource('card');
+    persistHistoryUpdate(
+      activeHistoryId,
+      nextConfirmed,
+      nextUnclear,
+      missingItems,
+      nextQuestions
+    );
   };
 
   const handleApproveMissingWithAnswer = (missingItem, clientAnswer) => {
@@ -174,11 +436,22 @@ export default function App() {
       client_answer: clientAnswer,
     };
 
-    setMissingItems((prev) => prev.filter((item) => item.id !== missingItem.id));
-    setConfirmedItems((prev) => [...prev, promoted]);
-    setQuestions((prev) => prev.filter((q) => q.related_item_id !== missingItem.id));
+    const nextMissing = missingItems.filter((item) => item.id !== missingItem.id);
+    const nextConfirmed = [...confirmedItems, promoted];
+    const nextQuestions = questions.filter((q) => q.related_item_id !== missingItem.id);
+
+    setMissingItems(nextMissing);
+    setConfirmedItems(nextConfirmed);
+    setQuestions(nextQuestions);
     setSelectedItemId(newId);
     setSelectionSource(null);
+    persistHistoryUpdate(
+      activeHistoryId,
+      nextConfirmed,
+      unclearItems,
+      nextMissing,
+      nextQuestions
+    );
   };
 
   const approvedCount = useMemo(
@@ -199,6 +472,20 @@ export default function App() {
         hasAnalysis={Boolean(analysis)}
         analysisMode={analysis?.analysisMode}
         onReset={handleReset}
+        onOpenHistory={() => setIsHistoryOpen(true)}
+      />
+
+      <HistoryDrawer
+        isOpen={isHistoryOpen}
+        onClose={() => setIsHistoryOpen(false)}
+        activeHistoryId={activeHistoryId}
+        saveHistoryEnabled={saveHistoryEnabled}
+        onToggleSaveHistory={handleToggleSaveHistory}
+        refreshKey={historyRefreshKey}
+        onSelectHistoryItem={handleOpenHistoryItem}
+        onDuplicatedItem={handleDuplicatedItem}
+        onDeletedHistoryId={handleDeletedHistoryId}
+        onClearedAllHistory={handleClearedAllHistory}
       />
 
       <main className="main-content">
@@ -211,6 +498,8 @@ export default function App() {
             validationError={validationError}
             apiError={apiError}
             onRetry={handleAnalyze}
+            duplicatePrompt={pendingDuplicate}
+            onDismissDuplicatePrompt={() => setPendingDuplicate(null)}
           />
         ) : (
           <>
@@ -280,4 +569,3 @@ export default function App() {
     </div>
   );
 }
-

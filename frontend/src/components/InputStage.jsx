@@ -10,6 +10,8 @@ export function InputStage({
   validationError,
   apiError,
   onRetry,
+  duplicatePrompt,
+  onDismissDuplicatePrompt,
 }) {
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -19,6 +21,41 @@ export function InputStage({
   return (
     <section className="input-stage" aria-label="Client request input">
       <div className="hero-card">
+        {duplicatePrompt && (
+          <div
+            className="duplicate-prompt-banner"
+            role="status"
+            data-testid="duplicate-prompt-banner"
+          >
+            <div>
+              <strong>Run analysis on this copy?</strong>
+              <span className="duplicate-prompt-sub">
+                Loaded original text from &ldquo;{duplicatePrompt.title}&rdquo; without reusing old
+                results.
+              </span>
+            </div>
+            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={onAnalyze}
+                disabled={isLoading}
+                data-testid="run-duplicate-analysis-btn"
+              >
+                <Sparkles size={14} aria-hidden="true" />
+                Run analysis
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={onDismissDuplicatePrompt}
+                disabled={isLoading}
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
         <div className="hero-eyebrow">
           <Sparkles size={13} aria-hidden="true" />
           No assumption becomes scope without evidence &amp; approval

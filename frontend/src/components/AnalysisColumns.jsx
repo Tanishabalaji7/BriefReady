@@ -195,6 +195,14 @@ export function AnalysisColumns({
                             Approved from Clarification
                           </span>
                         )}
+                        {item.evidence_check_failed && (
+                          <span
+                            className="tag-badge tag-contradiction"
+                            data-testid={`evidence-failed-${item.id}`}
+                          >
+                            Evidence check failed
+                          </span>
+                        )}
                       </div>
                       <span
                         className={`tag-badge ${
@@ -330,6 +338,14 @@ export function AnalysisColumns({
                           )}
                           {item.ambiguity_tag}
                         </span>
+                        {item.evidence_check_failed && (
+                          <span
+                            className="tag-badge tag-contradiction"
+                            data-testid={`evidence-failed-${item.id}`}
+                          >
+                            Evidence check failed
+                          </span>
+                        )}
                       </div>
                       <span className="tag-badge tag-pending">To be confirmed</span>
                     </div>

@@ -20,8 +20,12 @@ backend/.env
 frontend/.env
 *.env.local
 
-# Logs & OS
+# Logs, Database & OS
 *.log
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
 .DS_Store
 Thumbs.db
 coverage/

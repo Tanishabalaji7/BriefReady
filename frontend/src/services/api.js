@@ -86,3 +86,114 @@ export async function exportBriefPdf(payload) {
   return { blob, filename };
 }
 
+// --- Analysis History API ---
+
+export async function saveHistoryAnalysis(payload) {
+  const response = await fetch(buildUrl('/api/history'), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    const msg = await parseErrorMessage(response, 'Failed to save analysis to history.');
+    throw new Error(msg);
+  }
+  return response.json();
+}
+
+export async function listHistory(query = '') {
+  const trimmed = String(query || '').trim();
+  const suffix = trimmed ? `?q=${encodeURIComponent(trimmed)}` : '';
+  const response = await fetch(buildUrl(`/api/history${suffix}`), {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+  });
+  if (!response.ok) {
+    const msg = await parseErrorMessage(response, 'Failed to load analysis history.');
+    throw new Error(msg);
+  }
+  return response.json();
+}
+
+export async function getHistoryItem(id) {
+  const response = await fetch(buildUrl(`/api/history/${encodeURIComponent(id)}`), {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+  });
+  if (!response.ok) {
+    const msg = await parseErrorMessage(response, 'Failed to load saved analysis.');
+    throw new Error(msg);
+  }
+  return response.json();
+}
+
+export async function updateHistoryItem(id, payload) {
+  const response = await fetch(buildUrl(`/api/history/${encodeURIComponent(id)}`), {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    const msg = await parseErrorMessage(response, 'Failed to update saved analysis.');
+    throw new Error(msg);
+  }
+  return response.json();
+}
+
+export async function duplicateHistoryItem(id) {
+  const response = await fetch(buildUrl(`/api/history/${encodeURIComponent(id)}/duplicate`), {
+    method: 'POST',
+    headers: { Accept: 'application/json' },
+  });
+  if (!response.ok) {
+    const msg = await parseErrorMessage(response, 'Failed to duplicate saved analysis.');
+    throw new Error(msg);
+  }
+  return response.json();
+}
+
+export async function exportHistoryPdf(id) {
+  const response = await fetch(buildUrl(`/api/history/${encodeURIComponent(id)}/pdf`), {
+    method: 'GET',
+    headers: { Accept: 'application/pdf' },
+  });
+  if (!response.ok) {
+    const msg = await parseErrorMessage(response, 'Failed to export PDF from history.');
+    throw new Error(msg);
+  }
+  const blob = await response.blob();
+  const contentDisposition = response.headers.get('Content-Disposition') || '';
+  const match = contentDisposition.match(/filename="?([^"]+)"?/i);
+  const filename = match?.[1] || 'BriefReady-Project-Brief.pdf';
+  return { blob, filename };
+}
+
+export async function deleteHistoryItem(id) {
+  const response = await fetch(buildUrl(`/api/history/${encodeURIComponent(id)}`), {
+    method: 'DELETE',
+    headers: { Accept: 'application/json' },
+  });
+  if (!response.ok) {
+    const msg = await parseErrorMessage(response, 'Failed to delete saved analysis.');
+    throw new Error(msg);
+  }
+  return response.json();
+}
+
+export async function clearAllHistory() {
+  const response = await fetch(buildUrl('/api/history'), {
+    method: 'DELETE',
+    headers: { Accept: 'application/json' },
+  });
+  if (!response.ok) {
+    const msg = await parseErrorMessage(response, 'Failed to clear analysis history.');
+    throw new Error(msg);
+  }
+  return response.json();
+}
