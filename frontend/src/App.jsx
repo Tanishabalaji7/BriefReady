@@ -25,7 +25,8 @@ export default function App() {
   const [missingItems, setMissingItems] = useState([]);
   const [questions, setQuestions] = useState([]);
 
-  // Two-way highlight/card tracing state
+  // Two-way highlight/card tracing & active category tab state
+  const [activeTab, setActiveTab] = useState('confirmed'); // 'confirmed' | 'unclear' | 'missing'
   const [selectedItemId, setSelectedItemId] = useState(null);
   const [selectionSource, setSelectionSource] = useState(null); // 'card' | 'highlight'
 
@@ -65,10 +66,17 @@ export default function App() {
         analysisMode: data.analysis_mode || 'fallback',
         fallbackReason: data.fallback_reason || null,
       });
+      const nextUnclear = data.unclear || [];
+      const nextMissing = data.missing || [];
+
       setConfirmedItems(originalConfirmed);
-      setUnclearItems(data.unclear || []);
-      setMissingItems(data.missing || []);
+      setUnclearItems(nextUnclear);
+      setMissingItems(nextMissing);
       setQuestions(data.questions || []);
+      // Default to Confirmed unless there are no Confirmed items and Unclear has items
+      setActiveTab(
+        originalConfirmed.length > 0 || nextUnclear.length === 0 ? 'confirmed' : 'unclear'
+      );
       setSelectedItemId(null);
       setSelectionSource(null);
       setProjectTitle('Client Project Brief');
@@ -89,6 +97,7 @@ export default function App() {
     setUnclearItems([]);
     setMissingItems([]);
     setQuestions([]);
+    setActiveTab('confirmed');
     setSelectedItemId(null);
     setSelectionSource(null);
     setValidationError('');
@@ -104,6 +113,13 @@ export default function App() {
   };
 
   const handleSelectHighlight = (itemId) => {
+    if (confirmedItems.some((item) => item.id === itemId)) {
+      setActiveTab('confirmed');
+    } else if (unclearItems.some((item) => item.id === itemId)) {
+      setActiveTab('unclear');
+    } else if (missingItems.some((item) => item.id === itemId)) {
+      setActiveTab('missing');
+    }
     setSelectedItemId(itemId);
     setSelectionSource('highlight');
   };
@@ -221,6 +237,8 @@ export default function App() {
               />
 
               <AnalysisColumns
+                activeTab={activeTab}
+                onChangeTab={setActiveTab}
                 confirmedItems={confirmedItems}
                 unclearItems={unclearItems}
                 missingItems={missingItems}

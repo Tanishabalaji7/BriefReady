@@ -1,7 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, CheckCircle2, ShieldAlert } from 'lucide-react';
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  HelpCircle,
+  ShieldAlert,
+} from 'lucide-react';
 
 export function AnalysisColumns({
+  activeTab,
+  onChangeTab,
   confirmedItems,
   unclearItems,
   missingItems,
@@ -13,21 +21,21 @@ export function AnalysisColumns({
   onApproveUnclearWithAnswer,
   onApproveMissingWithAnswer,
 }) {
-  const columnsContainerRef = useRef(null);
+  const panelBodyRef = useRef(null);
   const [draftAnswers, setDraftAnswers] = useState({});
 
-  // Source -> Card scroll tracing
+  // Source -> Card scroll tracing (re-runs after activeTab switches to reveal target card)
   useEffect(() => {
-    if (!selectedItemId || selectionSource !== 'highlight' || !columnsContainerRef.current) {
+    if (!selectedItemId || selectionSource !== 'highlight' || !panelBodyRef.current) {
       return;
     }
-    const target = columnsContainerRef.current.querySelector(
+    const target = panelBodyRef.current.querySelector(
       `[data-card-id="${selectedItemId}"]`
     );
     if (target && typeof target.scrollIntoView === 'function') {
       target.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
-  }, [selectedItemId, selectionSource]);
+  }, [selectedItemId, selectionSource, activeTab]);
 
   const findRelatedQuestion = (itemId) =>
     questions.find((q) => q.related_item_id === itemId);
@@ -59,340 +67,435 @@ export function AnalysisColumns({
   };
 
   const approvedCount = confirmedItems.filter((c) => c.approved).length;
+  const contradictionCount = unclearItems.filter(
+    (u) => u.ambiguity_tag === 'Contradiction'
+  ).length;
+
+  const tabs = [
+    {
+      id: 'confirmed',
+      label: 'Confirmed',
+      count: confirmedItems.length,
+      icon: CheckCircle2,
+      sublabel: `${approvedCount} approved`,
+    },
+    {
+      id: 'unclear',
+      label: 'Unclear',
+      count: unclearItems.length,
+      icon: AlertTriangle,
+      sublabel:
+        contradictionCount > 0
+          ? `${contradictionCount} contradiction${contradictionCount > 1 ? 's' : ''}`
+          : null,
+    },
+    {
+      id: 'missing',
+      label: 'Missing',
+      count: missingItems.length,
+      icon: HelpCircle,
+      sublabel: null,
+    },
+  ];
 
   return (
     <section
-      className="three-columns-grid"
-      ref={columnsContainerRef}
-      aria-label="Requirement analysis columns"
+      className="panel-card analysis-tabbed-panel"
+      aria-label="Requirement analysis panel"
+      data-testid="analysis-tabbed-panel"
     >
-      {/* COLUMN 1: CONFIRMED */}
-      <div className="analysis-column" data-testid="column-confirmed">
-        <div className="column-header col-confirmed">
-          <h3 className="column-title">Confirmed</h3>
-          <span className="column-count">
-            {approvedCount}/{confirmedItems.length} approved
-          </span>
-        </div>
+      {/* Category Tab Navigation */}
+      <div
+        className="category-tablist"
+        role="tablist"
+        aria-label="Analysis categories"
+      >
+        {tabs.map((tab) => {
+          const Icon = tab.icon;
+          const isActive = activeTab === tab.id;
 
-        <div className="column-body">
-          {confirmedItems.length === 0 ? (
-            <p className="column-empty">
-              No explicitly confirmed requirements found yet. Clarify and approve unclear or
-              missing items to promote them here.
-            </p>
-          ) : (
-            confirmedItems.map((item) => {
-              const hasSpan = typeof item.start === 'number' && typeof item.end === 'number';
-              const isSelected = selectedItemId === item.id;
-
-              return (
-                <article
-                  key={item.id}
-                  data-card-id={item.id}
-                  data-testid={`card-${item.id}`}
-                  className={`item-card card-confirmed ${hasSpan ? 'is-clickable' : ''} ${
-                    isSelected ? 'is-selected' : ''
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              id={`tab-${tab.id}`}
+              aria-selected={isActive}
+              aria-controls={`tabpanel-${tab.id}`}
+              data-testid={`tab-${tab.id}`}
+              className={`category-tab tab-${tab.id} ${isActive ? 'is-active' : ''}`}
+              onClick={() => onChangeTab(tab.id)}
+            >
+              <span className="category-tab-main">
+                <Icon size={15} aria-hidden="true" />
+                <span>{tab.label}</span>
+                <span className="category-tab-count" data-testid={`tab-count-${tab.id}`}>
+                  ({tab.count})
+                </span>
+              </span>
+              {tab.sublabel && (
+                <span
+                  className={`category-tab-meta ${
+                    tab.id === 'unclear' && contradictionCount > 0 ? 'has-contradiction' : ''
                   }`}
-                  onClick={() => {
-                    if (hasSpan) onSelectCard(item.id);
-                  }}
                 >
-                  <div className="card-top-row">
-                    <span className="item-id-badge">{item.id}</span>
-                    <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
-                      {item.source_type && item.source_type !== 'original' && (
-                        <span className="tag-badge tag-clarified">Clarified</span>
-                      )}
+                  {tab.sublabel}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Active Category Tab Panel */}
+      <div
+        ref={panelBodyRef}
+        id={`tabpanel-${activeTab}`}
+        role="tabpanel"
+        aria-labelledby={`tab-${activeTab}`}
+        className="analysis-tabpanel-body"
+        data-testid={`tabpanel-${activeTab}`}
+      >
+        {/* CONFIRMED TAB */}
+        {activeTab === 'confirmed' && (
+          <div className="cards-list" data-testid="column-confirmed">
+            {confirmedItems.length === 0 ? (
+              <div className="tab-empty-state" data-testid="empty-confirmed">
+                <CheckCircle2 size={24} aria-hidden="true" />
+                <h4>No confirmed requirements yet</h4>
+                <p>
+                  No explicit requirements were extracted directly from the request. Switch to{' '}
+                  <strong>Unclear</strong> or <strong>Missing</strong>, paste client
+                  clarifications, and explicitly approve items to promote them here.
+                </p>
+              </div>
+            ) : (
+              confirmedItems.map((item) => {
+                const hasSpan =
+                  typeof item.start === 'number' && typeof item.end === 'number';
+                const isSelected = selectedItemId === item.id;
+
+                return (
+                  <article
+                    key={item.id}
+                    data-card-id={item.id}
+                    data-testid={`card-${item.id}`}
+                    className={`item-card card-confirmed ${hasSpan ? 'is-clickable' : ''} ${
+                      isSelected ? 'is-selected' : ''
+                    }`}
+                    onClick={() => {
+                      if (hasSpan) onSelectCard(item.id);
+                    }}
+                  >
+                    <div className="card-top-row">
+                      <div className="card-id-group">
+                        <span className="item-id-badge">{item.id}</span>
+                        {item.source_type && item.source_type !== 'original' && (
+                          <span className="tag-badge tag-clarified">
+                            Approved from Clarification
+                          </span>
+                        )}
+                      </div>
                       <span
-                        className={`tag-badge ${item.approved ? 'tag-approved' : 'tag-pending'}`}
+                        className={`tag-badge ${
+                          item.approved ? 'tag-approved' : 'tag-pending'
+                        }`}
                         data-testid={`status-${item.id}`}
                       >
                         {item.approved ? 'Approved' : 'Pending Approval'}
                       </span>
                     </div>
-                  </div>
 
-                  <p className="card-requirement">{item.requirement}</p>
+                    <h4 className="card-requirement">{item.requirement}</h4>
 
-                  {(!item.source_type || item.source_type === 'original') &&
-                    item.evidence_phrase && (
-                      <div className="evidence-quote">
-                        <span className="evidence-quote-label">Original request evidence</span>
-                        &ldquo;{item.evidence_phrase}&rdquo;
-                      </div>
-                    )}
-
-                  {item.source_type === 'clarification_unclear' && (
-                    <>
-                      {item.evidence_phrase && (
+                    {(!item.source_type || item.source_type === 'original') &&
+                      item.evidence_phrase && (
                         <div className="evidence-quote">
-                          <span className="evidence-quote-label">Original ambiguous wording</span>
+                          <span className="evidence-quote-label">
+                            Original request evidence
+                          </span>
                           &ldquo;{item.evidence_phrase}&rdquo;
                         </div>
                       )}
-                      {item.client_answer && (
-                        <div className="evidence-quote">
-                          <span className="evidence-quote-label">
-                            Client clarification (approved separately)
-                          </span>
-                          {item.client_answer}
+
+                    {item.source_type === 'clarification_unclear' && (
+                      <div className="evidence-pair">
+                        {item.evidence_phrase && (
+                          <div className="evidence-quote">
+                            <span className="evidence-quote-label">
+                              Original ambiguous wording
+                            </span>
+                            &ldquo;{item.evidence_phrase}&rdquo;
+                          </div>
+                        )}
+                        {item.client_answer && (
+                          <div className="evidence-quote is-clarification">
+                            <span className="evidence-quote-label">
+                              Client clarification (approved separately)
+                            </span>
+                            {item.client_answer}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {item.source_type === 'clarification_missing' && (
+                      <div className="evidence-quote is-clarification">
+                        <span className="evidence-quote-label">
+                          Client clarification (absent from original request)
+                        </span>
+                        {item.client_answer}
+                      </div>
+                    )}
+
+                    <div className="card-footer-actions">
+                      <span className="approval-hint">
+                        {item.approved
+                          ? 'Included in final editable brief & PDF export'
+                          : 'Click Approve to include this requirement in agreed scope'}
+                      </span>
+                      <button
+                        type="button"
+                        className={`btn btn-approve ${item.approved ? 'is-approved' : ''}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleApproveConfirmed(item.id);
+                        }}
+                        data-testid={`approve-btn-${item.id}`}
+                      >
+                        {item.approved ? (
+                          <>
+                            <CheckCircle2 size={14} aria-hidden="true" />
+                            Approved
+                          </>
+                        ) : (
+                          <>
+                            <Check size={14} aria-hidden="true" />
+                            Approve
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </article>
+                );
+              })
+            )}
+          </div>
+        )}
+
+        {/* UNCLEAR TAB */}
+        {activeTab === 'unclear' && (
+          <div className="cards-list" data-testid="column-unclear">
+            {unclearItems.length === 0 ? (
+              <div className="tab-empty-state" data-testid="empty-unclear">
+                <CheckCircle2 size={24} aria-hidden="true" />
+                <h4>No unclear items remaining</h4>
+                <p>
+                  All identified ambiguities, hidden scope multipliers, and contradictions
+                  have been resolved.
+                </p>
+              </div>
+            ) : (
+              unclearItems.map((item) => {
+                const isContradiction = item.ambiguity_tag === 'Contradiction';
+                const isSelected = selectedItemId === item.id;
+                const relatedQuestion = findRelatedQuestion(item.id);
+                const draft = draftAnswers[item.id] || '';
+                const hasDraft = draft.trim().length > 0;
+
+                return (
+                  <article
+                    key={item.id}
+                    data-card-id={item.id}
+                    data-testid={`card-${item.id}`}
+                    className={`item-card is-clickable ${
+                      isContradiction ? 'card-contradiction' : 'card-unclear'
+                    } ${isSelected ? 'is-selected' : ''}`}
+                    onClick={() => onSelectCard(item.id)}
+                  >
+                    <div className="card-top-row">
+                      <div className="card-id-group">
+                        <span className="item-id-badge">{item.id}</span>
+                        <span
+                          className={`tag-badge ${
+                            isContradiction ? 'tag-contradiction' : 'tag-unclear'
+                          }`}
+                        >
+                          {isContradiction && (
+                            <ShieldAlert
+                              size={11}
+                              style={{ verticalAlign: '-1px', marginRight: '3px' }}
+                              aria-hidden="true"
+                            />
+                          )}
+                          {item.ambiguity_tag}
+                        </span>
+                      </div>
+                      <span className="tag-badge tag-pending">To be confirmed</span>
+                    </div>
+
+                    <h4 className="card-requirement">{item.requirement}</h4>
+
+                    <div className="evidence-quote">
+                      <span className="evidence-quote-label">Original evidence phrase</span>
+                      &ldquo;{item.evidence_phrase}&rdquo;
+                    </div>
+
+                    <p className="card-explanation">{item.explanation}</p>
+
+                    {relatedQuestion && (
+                      <div className="card-question-box">
+                        <strong>Related Clarification Question</strong>
+                        {relatedQuestion.question}
+                      </div>
+                    )}
+
+                    <div
+                      className="clarification-box"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <label
+                        htmlFor={`answer-${item.id}`}
+                        className="clarification-label"
+                      >
+                        Paste client clarification (requires explicit approval):
+                      </label>
+                      <textarea
+                        id={`answer-${item.id}`}
+                        className="clarification-input"
+                        value={draft}
+                        onChange={(e) => handleDraftChange(item.id, e.target.value)}
+                        placeholder="Paste the client's reply here..."
+                        data-testid={`clarification-input-${item.id}`}
+                      />
+
+                      {hasDraft && (
+                        <div
+                          className="clarification-preview"
+                          data-testid={`clarification-preview-${item.id}`}
+                        >
+                          <strong>Pasted clarification (not yet approved):</strong>{' '}
+                          {draft.trim()}
                         </div>
                       )}
-                    </>
-                  )}
 
-                  {item.source_type === 'clarification_missing' && (
-                    <div className="evidence-quote">
-                      <span className="evidence-quote-label">
-                        Client clarification (absent from original request)
-                      </span>
-                      {item.client_answer}
-                    </div>
-                  )}
-
-                  <div className="card-footer-actions">
-                    <span className="approval-hint">
-                      {item.approved
-                        ? 'Included in final brief'
-                        : 'Must be approved to enter brief'}
-                    </span>
-                    <button
-                      type="button"
-                      className={`btn btn-approve ${item.approved ? 'is-approved' : ''}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onToggleApproveConfirmed(item.id);
-                      }}
-                      data-testid={`approve-btn-${item.id}`}
-                    >
-                      {item.approved ? (
-                        <>
-                          <CheckCircle2 size={14} aria-hidden="true" />
-                          Approved
-                        </>
-                      ) : (
-                        <>
+                      <div className="clarification-actions">
+                        <span className="approval-hint">
+                          Pasting an answer does not automatically approve it
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn-approve"
+                          disabled={!hasDraft}
+                          onClick={() => handleApproveUnclear(item)}
+                          data-testid={`promote-btn-${item.id}`}
+                        >
                           <Check size={14} aria-hidden="true" />
-                          Approve
-                        </>
-                      )}
-                    </button>
-                  </div>
-                </article>
-              );
-            })
-          )}
-        </div>
-      </div>
-
-      {/* COLUMN 2: UNCLEAR */}
-      <div className="analysis-column" data-testid="column-unclear">
-        <div className="column-header col-unclear">
-          <h3 className="column-title">Unclear</h3>
-          <span className="column-count">{unclearItems.length}</span>
-        </div>
-
-        <div className="column-body">
-          {unclearItems.length === 0 ? (
-            <p className="column-empty">
-              All ambiguities and contradictions have been resolved.
-            </p>
-          ) : (
-            unclearItems.map((item) => {
-              const isContradiction = item.ambiguity_tag === 'Contradiction';
-              const isSelected = selectedItemId === item.id;
-              const relatedQuestion = findRelatedQuestion(item.id);
-              const draft = draftAnswers[item.id] || '';
-              const hasDraft = draft.trim().length > 0;
-
-              return (
-                <article
-                  key={item.id}
-                  data-card-id={item.id}
-                  data-testid={`card-${item.id}`}
-                  className={`item-card is-clickable ${
-                    isContradiction ? 'card-contradiction' : 'card-unclear'
-                  } ${isSelected ? 'is-selected' : ''}`}
-                  onClick={() => onSelectCard(item.id)}
-                >
-                  <div className="card-top-row">
-                    <span className="item-id-badge">{item.id}</span>
-                    <span
-                      className={`tag-badge ${
-                        isContradiction ? 'tag-contradiction' : 'tag-unclear'
-                      }`}
-                    >
-                      {isContradiction && (
-                        <ShieldAlert
-                          size={11}
-                          style={{ verticalAlign: '-1px', marginRight: '3px' }}
-                          aria-hidden="true"
-                        />
-                      )}
-                      {item.ambiguity_tag}
-                    </span>
-                  </div>
-
-                  <p className="card-requirement">{item.requirement}</p>
-
-                  <div className="evidence-quote">
-                    <span className="evidence-quote-label">Original evidence phrase</span>
-                    &ldquo;{item.evidence_phrase}&rdquo;
-                  </div>
-
-                  <p className="card-explanation">{item.explanation}</p>
-
-                  {relatedQuestion && (
-                    <div className="card-question-box">
-                      <strong>Related Clarification Question</strong>
-                      {relatedQuestion.question}
+                          Approve &amp; Move to Confirmed
+                        </button>
+                      </div>
                     </div>
-                  )}
+                  </article>
+                );
+              })
+            )}
+          </div>
+        )}
 
-                  <div
-                    className="clarification-box"
-                    onClick={(e) => e.stopPropagation()}
+        {/* MISSING TAB */}
+        {activeTab === 'missing' && (
+          <div className="cards-list" data-testid="column-missing">
+            {missingItems.length === 0 ? (
+              <div className="tab-empty-state" data-testid="empty-missing">
+                <CheckCircle2 size={24} aria-hidden="true" />
+                <h4>No missing decisions remaining</h4>
+                <p>
+                  All open project decisions have been clarified and promoted or resolved.
+                </p>
+              </div>
+            ) : (
+              missingItems.map((item) => {
+                const isSelected = selectedItemId === item.id;
+                const relatedQuestion = findRelatedQuestion(item.id);
+                const draft = draftAnswers[item.id] || '';
+                const hasDraft = draft.trim().length > 0;
+
+                return (
+                  <article
+                    key={item.id}
+                    data-card-id={item.id}
+                    data-testid={`card-${item.id}`}
+                    className={`item-card card-missing ${isSelected ? 'is-selected' : ''}`}
                   >
-                    <label
-                      htmlFor={`answer-${item.id}`}
-                      className="clarification-label"
-                    >
-                      Paste client clarification (requires explicit approval):
-                    </label>
-                    <textarea
-                      id={`answer-${item.id}`}
-                      className="clarification-input"
-                      value={draft}
-                      onChange={(e) => handleDraftChange(item.id, e.target.value)}
-                      placeholder="Paste the client's reply here..."
-                      data-testid={`clarification-input-${item.id}`}
-                    />
+                    <div className="card-top-row">
+                      <div className="card-id-group">
+                        <span className="item-id-badge">{item.id}</span>
+                        <span className="tag-badge tag-missing">Missing Decision</span>
+                      </div>
+                      <span className="tag-badge tag-pending">Not in Original Request</span>
+                    </div>
 
-                    {hasDraft && (
-                      <div
-                        className="clarification-preview"
-                        data-testid={`clarification-preview-${item.id}`}
-                      >
-                        <strong>Pasted clarification (not yet approved):</strong>{' '}
-                        {draft.trim()}
+                    <h4 className="card-requirement">{item.decision}</h4>
+                    <p className="card-explanation">
+                      <strong>Why it matters:</strong> {item.why_it_matters}
+                    </p>
+
+                    {relatedQuestion && (
+                      <div className="card-question-box">
+                        <strong>Related Clarification Question</strong>
+                        {relatedQuestion.question}
                       </div>
                     )}
 
-                    <div className="clarification-actions">
-                      <span className="approval-hint">
-                        Pasting does not auto-approve
-                      </span>
-                      <button
-                        type="button"
-                        className="btn btn-approve"
-                        disabled={!hasDraft}
-                        onClick={() => handleApproveUnclear(item)}
-                        data-testid={`promote-btn-${item.id}`}
+                    <div className="clarification-box">
+                      <label
+                        htmlFor={`answer-${item.id}`}
+                        className="clarification-label"
                       >
-                        <Check size={14} aria-hidden="true" />
-                        Approve
-                      </button>
-                    </div>
-                  </div>
-                </article>
-              );
-            })
-          )}
-        </div>
-      </div>
+                        Paste client decision (requires explicit approval):
+                      </label>
+                      <textarea
+                        id={`answer-${item.id}`}
+                        className="clarification-input"
+                        value={draft}
+                        onChange={(e) => handleDraftChange(item.id, e.target.value)}
+                        placeholder="Paste the client's decision here..."
+                        data-testid={`clarification-input-${item.id}`}
+                      />
 
-      {/* COLUMN 3: MISSING */}
-      <div className="analysis-column" data-testid="column-missing">
-        <div className="column-header col-missing">
-          <h3 className="column-title">Missing</h3>
-          <span className="column-count">{missingItems.length}</span>
-        </div>
+                      {hasDraft && (
+                        <div
+                          className="clarification-preview"
+                          data-testid={`clarification-preview-${item.id}`}
+                        >
+                          <strong>Pasted client decision (not yet approved):</strong>{' '}
+                          {draft.trim()}
+                        </div>
+                      )}
 
-        <div className="column-body">
-          {missingItems.length === 0 ? (
-            <p className="column-empty">
-              No open missing project decisions remain.
-            </p>
-          ) : (
-            missingItems.map((item) => {
-              const relatedQuestion = findRelatedQuestion(item.id);
-              const draft = draftAnswers[item.id] || '';
-              const hasDraft = draft.trim().length > 0;
-
-              return (
-                <article
-                  key={item.id}
-                  data-card-id={item.id}
-                  data-testid={`card-${item.id}`}
-                  className="item-card card-missing"
-                >
-                  <div className="card-top-row">
-                    <span className="item-id-badge">{item.id}</span>
-                    <span className="tag-badge tag-pending">Not in Request</span>
-                  </div>
-
-                  <p className="card-requirement">{item.decision}</p>
-                  <p className="card-explanation">
-                    <strong>Why it matters:</strong> {item.why_it_matters}
-                  </p>
-
-                  {relatedQuestion && (
-                    <div className="card-question-box">
-                      <strong>Related Clarification Question</strong>
-                      {relatedQuestion.question}
-                    </div>
-                  )}
-
-                  <div className="clarification-box">
-                    <label
-                      htmlFor={`answer-${item.id}`}
-                      className="clarification-label"
-                    >
-                      Paste client decision (requires explicit approval):
-                    </label>
-                    <textarea
-                      id={`answer-${item.id}`}
-                      className="clarification-input"
-                      value={draft}
-                      onChange={(e) => handleDraftChange(item.id, e.target.value)}
-                      placeholder="Paste the client's decision here..."
-                      data-testid={`clarification-input-${item.id}`}
-                    />
-
-                    {hasDraft && (
-                      <div
-                        className="clarification-preview"
-                        data-testid={`clarification-preview-${item.id}`}
-                      >
-                        <strong>Pasted client decision (not yet approved):</strong>{' '}
-                        {draft.trim()}
+                      <div className="clarification-actions">
+                        <span className="approval-hint">
+                          Pasting an answer does not automatically approve it
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn-approve"
+                          disabled={!hasDraft}
+                          onClick={() => handleApproveMissing(item)}
+                          data-testid={`promote-btn-${item.id}`}
+                        >
+                          <Check size={14} aria-hidden="true" />
+                          Approve &amp; Move to Confirmed
+                        </button>
                       </div>
-                    )}
-
-                    <div className="clarification-actions">
-                      <span className="approval-hint">
-                        Pasting does not auto-approve
-                      </span>
-                      <button
-                        type="button"
-                        className="btn btn-approve"
-                        disabled={!hasDraft}
-                        onClick={() => handleApproveMissing(item)}
-                        data-testid={`promote-btn-${item.id}`}
-                      >
-                        <Check size={14} aria-hidden="true" />
-                        Approve
-                      </button>
                     </div>
-                  </div>
-                </article>
-              );
-            })
-          )}
-        </div>
+                  </article>
+                );
+              })
+            )}
+          </div>
+        )}
       </div>
     </section>
   );
 }
-

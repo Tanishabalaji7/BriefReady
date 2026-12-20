@@ -86,20 +86,13 @@ const MOCK_ANALYSIS_RESPONSE = {
   fallback_reason: 'GEMINI_API_KEY is not configured; deterministic rule-based analysis was used.',
 };
 
-describe('BriefReady Frontend Workflow', () => {
-  let clipboardWriteMock;
+describe('BriefReady Frontend Workflow (Tabbed Analysis Workspace)', () => {
   let createObjectURLMock;
   let revokeObjectURLMock;
 
   beforeEach(() => {
     window.sessionStorage.clear();
     document.documentElement.removeAttribute('data-theme');
-
-    clipboardWriteMock = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, 'clipboard', {
-      value: { writeText: clipboardWriteMock },
-      configurable: true,
-    });
 
     createObjectURLMock = vi.fn().mockReturnValue('blob:briefready-test-pdf');
     revokeObjectURLMock = vi.fn();
@@ -132,7 +125,7 @@ describe('BriefReady Frontend Workflow', () => {
     vi.restoreAllMocks();
   });
 
-  it('validates empty input and allows pasting text and initiating analysis', async () => {
+  it('validates empty input, defaults to Confirmed tab with counts, and switches cleanly between all three tabs', async () => {
     const user = userEvent.setup();
     render(<App />);
 
@@ -141,24 +134,42 @@ describe('BriefReady Frontend Workflow', () => {
     expect(screen.getByTestId('validation-error')).toBeInTheDocument();
 
     // Paste text & analyze
-    const textarea = screen.getByTestId('request-textarea');
-    await user.type(textarea, SAMPLE_TEXT);
+    await user.type(screen.getByTestId('request-textarea'), SAMPLE_TEXT);
     await user.click(screen.getByTestId('analyze-btn'));
 
-    // Results render in all three columns + fallback banner + dropped count
+    // Defaults to Confirmed tab with exact counts on all 3 tabs
     await waitFor(() => {
-      expect(screen.getByTestId('column-confirmed')).toBeInTheDocument();
+      expect(screen.getByTestId('analysis-tabbed-panel')).toBeInTheDocument();
     });
-    expect(screen.getByTestId('column-unclear')).toBeInTheDocument();
-    expect(screen.getByTestId('column-missing')).toBeInTheDocument();
+    expect(screen.getByTestId('tab-confirmed')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('tab-count-confirmed')).toHaveTextContent('(1)');
+    expect(screen.getByTestId('tab-count-unclear')).toHaveTextContent('(3)');
+    expect(screen.getByTestId('tab-count-missing')).toHaveTextContent('(1)');
+
+    // Only Confirmed cards are rendered initially
+    expect(screen.getByTestId('card-C1')).toBeInTheDocument();
+    expect(screen.queryByTestId('card-U1')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('card-M1')).not.toBeInTheDocument();
+
+    // Switch to Unclear tab
+    await user.click(screen.getByTestId('tab-unclear'));
+    expect(screen.getByTestId('tab-unclear')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('card-U1')).toBeInTheDocument();
+    expect(screen.queryByTestId('card-C1')).not.toBeInTheDocument();
+
+    // Switch to Missing tab
+    await user.click(screen.getByTestId('tab-missing'));
+    expect(screen.getByTestId('tab-missing')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('card-M1')).toBeInTheDocument();
+    expect(screen.queryByTestId('card-U1')).not.toBeInTheDocument();
+
+    // Fallback banner, dropped count, and exact unchanged original text
     expect(screen.getByTestId('fallback-banner')).toBeInTheDocument();
     expect(screen.getByTestId('summary-dropped')).toHaveTextContent('1');
-
-    // Original text remains exact character-for-character
     expect(screen.getByTestId('original-request-text').textContent).toBe(SAMPLE_TEXT);
   });
 
-  it('supports two-way click tracing between highlights and cards', async () => {
+  it('auto-switches category tabs on source highlight click and traces cards back to source highlights', async () => {
     const user = userEvent.setup();
     render(<App />);
 
@@ -166,22 +177,29 @@ describe('BriefReady Frontend Workflow', () => {
     await user.click(screen.getByTestId('analyze-btn'));
 
     await waitFor(() => {
-      expect(screen.getByTestId('card-U1')).toBeInTheDocument();
+      expect(screen.getByTestId('tab-confirmed')).toHaveAttribute('aria-selected', 'true');
     });
 
-    // Card -> Source highlight selection
-    await user.click(screen.getByTestId('card-U1'));
+    // Clicking red Contradiction highlight U1 on the left auto-switches to Unclear tab & selects U1
     const highlightU1 = document.querySelector('[data-highlight-id="U1"]');
-    expect(highlightU1).toHaveClass('is-selected');
     expect(highlightU1).toHaveAttribute('data-highlight-kind', 'contradiction');
+    await user.click(highlightU1);
+    expect(screen.getByTestId('tab-unclear')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('card-U1')).toHaveClass('is-selected');
 
-    // Source highlight -> Card selection
+    // Clicking card U2 focuses highlight U2 on the left
+    await user.click(screen.getByTestId('card-U2'));
+    const highlightU2 = document.querySelector('[data-highlight-id="U2"]');
+    expect(highlightU2).toHaveClass('is-selected');
+
+    // Clicking green Confirmed highlight C1 auto-switches back to Confirmed tab & selects C1
     const highlightC1 = document.querySelector('[data-highlight-id="C1"]');
     await user.click(highlightC1);
+    expect(screen.getByTestId('tab-confirmed')).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByTestId('card-C1')).toHaveClass('is-selected');
   });
 
-  it('enforces explicit human approval: pasting client answers never auto-approves', async () => {
+  it('preserves client answers & approval state across tab switches and updates tab counts dynamically', async () => {
     const user = userEvent.setup();
     render(<App />);
 
@@ -189,39 +207,55 @@ describe('BriefReady Frontend Workflow', () => {
     await user.click(screen.getByTestId('analyze-btn'));
 
     await waitFor(() => {
-      expect(screen.getByTestId('card-U1')).toBeInTheDocument();
+      expect(screen.getByTestId('card-C1')).toBeInTheDocument();
     });
 
-    // Before approval, Confirmed C1 is NOT in the final brief's Approved section
+    // Before approval, Confirmed C1 is NOT in final brief
     const briefApproved = screen.getByTestId('brief-approved-section');
     expect(briefApproved).toHaveTextContent('No requirements approved yet');
 
-    // Approve Confirmed C1 explicitly
+    // Approve C1 explicitly
     await user.click(screen.getByTestId('approve-btn-C1'));
     expect(screen.getByTestId('status-C1')).toHaveTextContent('Approved');
     expect(briefApproved).toHaveTextContent('Approved Confirmed Requirements (1)');
 
-    // Paste client answer on Unclear U1 — must NOT auto-approve!
-    const u1Input = screen.getByTestId('clarification-input-U1');
-    await user.type(u1Input, 'Confirmed launch date is June 15.');
-    expect(screen.getByTestId('clarification-preview-U1')).toHaveTextContent(
-      'not yet approved'
+    // Switch to Unclear, paste answer on U1 (must NOT auto-approve)
+    await user.click(screen.getByTestId('tab-unclear'));
+    await user.type(
+      screen.getByTestId('clarification-input-U1'),
+      'Confirmed launch date is June 15.'
     );
-    expect(screen.getByTestId('card-U1')).toBeInTheDocument();
-    expect(briefApproved).toHaveTextContent('Approved Confirmed Requirements (1)');
+    expect(screen.getByTestId('clarification-preview-U1')).toHaveTextContent('not yet approved');
 
-    // Click explicit Approve on U1 -> promotes to Confirmed & removes U1 from Unclear
+    // Switch away to Missing and back to Unclear -> pasted draft must be preserved!
+    await user.click(screen.getByTestId('tab-missing'));
+    await user.click(screen.getByTestId('tab-unclear'));
+    expect(screen.getByTestId('clarification-input-U1')).toHaveValue(
+      'Confirmed launch date is June 15.'
+    );
+
+    // Explicitly approve U1 -> tab counts update: Confirmed (2), Unclear (2)
     await user.click(screen.getByTestId('promote-btn-U1'));
     expect(screen.queryByTestId('card-U1')).not.toBeInTheDocument();
+    expect(screen.getByTestId('tab-count-confirmed')).toHaveTextContent('(2)');
+    expect(screen.getByTestId('tab-count-unclear')).toHaveTextContent('(2)');
     expect(briefApproved).toHaveTextContent('Approved Confirmed Requirements (2)');
 
-    // Paste client answer on Missing M1 -> does NOT auto-approve until clicked
+    // Switch to Missing, paste answer on M1 & explicitly approve -> Missing shows clean empty state
+    await user.click(screen.getByTestId('tab-missing'));
     await user.type(screen.getByTestId('clarification-input-M1'), 'Home, Menu, Contact');
     expect(screen.getByTestId('card-M1')).toBeInTheDocument();
     await user.click(screen.getByTestId('promote-btn-M1'));
-    expect(screen.queryByTestId('card-M1')).not.toBeInTheDocument();
-    expect(briefApproved).toHaveTextContent('Approved Confirmed Requirements (3)');
+    expect(screen.getByTestId('tab-count-missing')).toHaveTextContent('(0)');
+    expect(screen.getByTestId('tab-count-confirmed')).toHaveTextContent('(3)');
+    expect(screen.getByTestId('empty-missing')).toBeInTheDocument();
     expect(briefApproved).toHaveTextContent('not present in original request');
+
+    // Switch back to Confirmed -> C1 is still Approved alongside promoted C2 & C3
+    await user.click(screen.getByTestId('tab-confirmed'));
+    expect(screen.getByTestId('status-C1')).toHaveTextContent('Approved');
+    expect(screen.getByTestId('card-C2')).toBeInTheDocument();
+    expect(screen.getByTestId('card-C3')).toBeInTheDocument();
   });
 
   it('copies questions, edits brief, copies brief, exports PDF, and toggles theme', async () => {
@@ -243,7 +277,7 @@ describe('BriefReady Frontend Workflow', () => {
       expect(screen.getByTestId('questions-panel')).toBeInTheDocument();
     });
 
-    // Questions panel has Contradiction first & Copy Questions works
+    // Contradiction question first & Copy Questions works
     const questionsPanel = screen.getByTestId('questions-panel');
     const firstQuestion = within(questionsPanel).getAllByTestId(/^question-/)[0];
     expect(firstQuestion).toHaveAttribute('data-question-category', 'Contradiction');
@@ -252,7 +286,7 @@ describe('BriefReady Frontend Workflow', () => {
     expect(writeTextSpy).toHaveBeenCalledTimes(1);
     expect(writeTextSpy.mock.calls[0][0]).toContain('[Contradiction]');
 
-    // Edit brief title, approve item, add deliverable, edit brief text, copy brief
+    // Edit brief title, approve item, add deliverable, copy brief
     const titleInput = screen.getByTestId('brief-title-input');
     await user.clear(titleInput);
     await user.type(titleInput, 'Bakery Phase 1 Brief');
@@ -307,7 +341,7 @@ describe('BriefReady Frontend Workflow', () => {
 
     await user.click(screen.getByTestId('retry-analyze-btn'));
     await waitFor(() => {
-      expect(screen.getByTestId('column-confirmed')).toBeInTheDocument();
+      expect(screen.getByTestId('analysis-tabbed-panel')).toBeInTheDocument();
     });
   });
 });
