@@ -10,6 +10,7 @@ AmbiguityTag = Literal[
     "Missing Metric",
     "Hidden Scope Multiplier",
     "Contradiction",
+    "Pending Dependency",
 ]
 
 AnalysisMode = Literal["gemini", "fallback"]

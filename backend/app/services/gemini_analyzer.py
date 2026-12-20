@@ -29,27 +29,33 @@ STRICT RULES:
 2. NEVER invent client requirements or convert assumptions into confirmed requirements.
 3. For EVERY item in "confirmed" and "unclear", include an exact verbatim "evidence_phrase" copied directly from the client's request text. Do not paraphrase evidence_phrase.
 4. Keep "evidence_phrase" concise and specific (the exact phrase supporting that item).
-5. Classify every ambiguous, vague, risky, or conflicting statement into "unclear" using ONLY one of these EXACT four "ambiguity_tag" values:
+5. Classify every ambiguous, vague, risky, pending, or conflicting statement into "unclear" using ONLY one of these EXACT five "ambiguity_tag" values:
    - "Subjective Adjective": Words depending on personal taste/interpretation (e.g., modern, beautiful, professional, attractive, clean, simple to use, sleek, perfectly).
    - "Missing Metric": Requirements lacking measurable targets, deadlines, budgets, or bounds (e.g., ASAP, soon, fast, high performance, affordable).
    - "Hidden Scope Multiplier": Small-sounding requests that imply major unstated work (e.g., simple login, simple login system, user accounts, admin panel, payments, chat, booking). Treat these as scope risks to clarify, NOT confirmed features.
    - "Contradiction": Two or more statements in the request that conflict with each other (e.g., conflicting launch dates, budgets, platforms, or feature toggles). Create unclear items highlighting the conflicting phrases so the user sees the conflict clearly.
-6. For "missing", identify only relevant project decisions that are NOT provided in the request (such as budget, required website pages, specific feature needs like class schedules or online booking, content/copy ownership, etc.). NEVER attach evidence phrases to "missing" items.
+   - "Pending Dependency": Whenever the client says they will provide something later (e.g., "the address I give you", "I'll send the content", "I'll send the content and photos by 5 January", "will share assets later"), create an unclear item tagged "Pending Dependency" with that exact verbatim phrase, and write a linked question asking specifically for what is needed (e.g., "Which email address should the contact form send to?" or "In what format will you send the content (finished text or rough notes)?").
+6. For "missing", identify only relevant project decisions that are NOT provided in the request (such as budget, design direction, website hosting, domain/DNS, required pages when not listed, specific feature needs). NEVER attach evidence phrases to "missing" items.
    - ONE DECISION PER MISSING ITEM: Never combine several decisions in one Missing item. If an item contains 'or', 'and' or a comma list of decisions, split it.
-   - Example: Do NOT write "Class schedules, booking systems, or payment processing needs". Split into separate items such as "Class schedule display", "Online class booking", and "Online payment processing".
-   - Always include a dedicated Missing item for "Project budget" when budget is not specified in the request, and include "Content ownership" (who provides copy and photos) when content is not specified.
+   - NO DUPLICATES: Before writing questions, merge Missing items that ask for the same decision (for example, "Design assets" and "Branding" or "Visual style" must be merged into ONE "Design direction" item).
+   - SEPARATE HOSTING AND DOMAIN: Always keep hosting and domain as TWO separate Missing items: "Website hosting" and "Domain name and DNS" (domain ownership and DNS management count as one decision).
+   - Always include a dedicated Missing item for "Project budget" when budget is not specified in the request.
    - Keep a maximum of 6 Missing items. Drop the least relevant ones rather than combining them.
 7. Generate practical, concise, client-ready clarification "questions".
    - EVERY Unclear (U#) item and EVERY Missing (M#) item MUST have at least one linked question with "related_item_id" set to its exact item ID (e.g., "U1", "M1").
+   - NO DUPLICATE QUESTIONS: Never write two questions whose answer would be the same.
+   - NO TEMPLATE WORDING: Never write "Could you clarify your decision regarding X" or generic filler. Every question must name the exact concrete thing the client needs to answer so they can reply in one sentence (e.g., "Do you have a logo, colours or brand guidelines I should follow?", "Where should the site be hosted?", "Do you already own a domain name, and who will manage its DNS?", "Which email address should the contact form send to?", "In what format will you send the content (finished text or rough notes)?").
+   - ONE DECISION PER QUESTION: Do not combine two separate decisions with "and" or "or" (domain ownership and DNS management count as one decision).
    - Always include a budget question when budget is missing.
    - Number priorities sequentially starting at 1 with NO GAPS (1, 2, 3, ...), where 1 is the most urgent.
    - Order questions strictly from most urgent to least urgent:
      1) Contradictions first
      2) Missing Metric / deadline second
      3) Hidden Scope Multiplier third
-     4) Missing decisions that change scope or cost (budget, pages, features, content) fourth
-     5) Subjective Adjectives fifth
-   - Set "category" to the matching ambiguity tag ("Contradiction", "Missing Metric", "Hidden Scope Multiplier", "Subjective Adjective") or "Missing Decision".
+     4) Pending Dependency fourth
+     5) Missing decisions that change scope or cost (budget, pages, features, design direction, hosting, domain) fifth
+     6) Subjective Adjectives sixth
+   - Set "category" to the matching ambiguity tag ("Contradiction", "Missing Metric", "Hidden Scope Multiplier", "Pending Dependency", "Subjective Adjective") or "Missing Decision".
 8. Use sequential IDs: C1, C2... for confirmed; U1, U2... for unclear; M1, M2... for missing; Q1, Q2... for questions.
 9. Do NOT include approval flags or character offsets — the server computes offsets and enforces approval state.
 
@@ -66,10 +72,10 @@ OUTPUT JSON SCHEMA:
   "unclear": [
     {
       "id": "U1",
-      "requirement": "What the vague/conflicting statement is asking for",
+      "requirement": "What the vague, pending, or conflicting statement is asking for",
       "evidence_phrase": "exact verbatim substring from the input",
-      "ambiguity_tag": "Subjective Adjective | Missing Metric | Hidden Scope Multiplier | Contradiction",
-      "explanation": "Why this is ambiguous, risky, or contradictory",
+      "ambiguity_tag": "Subjective Adjective | Missing Metric | Hidden Scope Multiplier | Contradiction | Pending Dependency",
+      "explanation": "Why this is ambiguous, pending, risky, or contradictory",
       "context_hint": "optional short surrounding snippet if phrase repeats"
     }
   ],

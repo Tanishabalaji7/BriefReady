@@ -401,3 +401,77 @@ def test_combined_missing_items_split_capped_at_six_and_all_open_items_get_dense
     assert res.questions[0].category == "Missing Metric"
     assert res.questions[-1].category == "Subjective Adjective"
 
+
+def test_question_quality_dedupes_design_splits_hosting_domain_blocks_templates_and_supports_pending_dependencies():
+    text = (
+        "Please build a 4-page portfolio website (Home, About, Projects, Contact) in React. "
+        "I'll send the content and photos by 5 January, and the site must go live by 20 January. "
+        "Contact form should email me at the address I give you."
+    )
+    raw = RawAnalysisOutput(
+        confirmed=[
+            RawConfirmedItem(id="C1", requirement="4-page portfolio website in React", evidence_phrase="4-page portfolio website"),
+        ],
+        unclear=[
+            RawUnclearItem(
+                id="U1",
+                requirement="Destination email address pending",
+                evidence_phrase="the address I give you",
+                ambiguity_tag="Pending Dependency",
+                explanation="Recipient email has not been provided yet.",
+            ),
+            RawUnclearItem(
+                id="U2",
+                requirement="Content and photos format pending",
+                evidence_phrase="I'll send the content and photos",
+                ambiguity_tag="Pending Dependency",
+                explanation="Format of incoming text and photos is unknown.",
+            ),
+        ],
+        missing=[
+            RawMissingItem(id="M1", decision="Design assets", why_it_matters="Visual styling."),
+            RawMissingItem(id="M2", decision="Branding", why_it_matters="Brand colours and logo."),
+            RawMissingItem(id="M3", decision="Hosting and domain", why_it_matters="Deployment setup."),
+        ],
+        questions=[
+            RawQuestionItem(
+                id="Q1",
+                question="Could you clarify your decision regarding design assets?",
+                related_item_id="M1",
+                priority=1,
+                reason="Template wording must be replaced.",
+                category="Missing Decision",
+            ),
+            RawQuestionItem(
+                id="Q2",
+                question="Do you have branding guidelines?",
+                related_item_id="M2",
+                priority=2,
+                reason="Duplicate of M1 after merge.",
+                category="Missing Decision",
+            ),
+        ],
+    )
+
+    res = verify_and_normalize_analysis(text, raw, analysis_mode="gemini")
+
+    # Design assets + Branding merged into ONE "Design direction" item
+    design_items = [m for m in res.missing if m.decision == "Design direction"]
+    assert len(design_items) == 1
+
+    # Hosting and domain split into TWO separate Missing items
+    assert any(m.decision == "Website hosting" for m in res.missing)
+    assert any(m.decision == "Domain name and DNS" for m in res.missing)
+
+    # Zero template wording anywhere in questions
+    for q in res.questions:
+        assert "clarify your decision regarding" not in q.question.lower()
+
+    # Pending Dependencies preserved and linked to concrete questions
+    assert any(u.ambiguity_tag == "Pending Dependency" for u in res.unclear)
+    assert any("email address" in q.question.lower() for q in res.questions)
+    assert any("format" in q.question.lower() for q in res.questions)
+    assert any("hosted" in q.question.lower() for q in res.questions)
+    assert any("domain" in q.question.lower() and "dns" in q.question.lower() for q in res.questions)
+    assert [q.priority for q in res.questions] == list(range(1, len(res.questions) + 1))
+

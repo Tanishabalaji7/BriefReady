@@ -31,23 +31,130 @@ _BUDGET_MENTION_RE = re.compile(
 )
 
 # Split combined decisions joined by commas, " or ", or " and "
-_COMBINED_SPLIT_RE = re.compile(r"\s*,\s*(?:and|or)\s+|\s*,\s*|\s+\bor\b\s+|\s+\band\b\s+", re.IGNORECASE)
+_COMBINED_SPLIT_RE = re.compile(
+    r"\s*,\s*(?:and|or)\s+|\s*,\s*|\s+\bor\b\s+|\s+\band\b\s+", re.IGNORECASE
+)
 _LEADING_FILLER_RE = re.compile(
     r"^(?:whether\s+(?:customers|users|visitors|clients|you)\s+(?:need|want|require)\s+|"
     r"needed\s+|required\s+|specific\s+)",
     re.IGNORECASE,
 )
-_TRAILING_NOISE_RE = re.compile(r"\s+(?:needs|requirements|preferences|details)$", re.IGNORECASE)
+_TRAILING_NOISE_RE = re.compile(
+    r"\s+(?:needs|requirements|preferences|details)$", re.IGNORECASE
+)
+
+# Domain ownership + DNS management explicitly count as ONE decision
+_DOMAIN_DNS_SINGLE_RE = re.compile(
+    r"^\s*domain(?:\s+(?:name|ownership|registration))?\s+and\s+dns(?:\s+(?:management|setup|configuration))?\s*$",
+    re.IGNORECASE,
+)
+
+# Forbidden generic template phrasing in questions
+_TEMPLATE_QUESTION_RE = re.compile(
+    r"(?:could\s+you\s+clarify\s+(?:your\s+)?(?:decision|requirements?|preferences?)\s+(?:regarding|about|for)"
+    r"|please\s+clarify\s+(?:your\s+)?(?:decision|requirements?)\s+(?:regarding|about))",
+    re.IGNORECASE,
+)
+
+_WORD_RE = re.compile(r"[a-z0-9]{3,}")
+_Q_STOP_WORDS = {
+    "the", "and", "for", "that", "this", "with", "you", "your", "will", "should",
+    "would", "could", "have", "need", "want", "what", "which", "where", "who",
+    "how", "does", "are", "already", "any", "site", "website", "project",
+}
+
+
+def _canonical_missing_group(decision: str, why_it_matters: str = "") -> Optional[tuple[str, str]]:
+    """Map equivalent Missing decisions to (group_key, canonical_label) to eliminate duplicates.
+
+    Keeps 'Website hosting' and 'Domain name and DNS' strictly separate.
+    Merges overlapping design/branding items into one 'Design direction' item.
+    """
+    d_lower = decision.lower()
+    combined = f"{decision} {why_it_matters}".lower()
+
+    if any(k in d_lower for k in ("budget", "cost", "price", "pricing", "spend")):
+        return ("budget", "Project budget")
+
+    # Separate domain/DNS from hosting cleanly
+    has_domain = any(k in d_lower for k in ("domain", "dns"))
+    has_hosting = any(k in d_lower for k in ("host", "deploy", "server", "vercel", "netlify"))
+    if has_domain and not has_hosting:
+        return ("domain", "Domain name and DNS")
+    if has_hosting and not has_domain:
+        return ("hosting", "Website hosting")
+
+    # Merge design assets, branding, logo, visual style, colours, UI mockups -> Design direction
+    if any(
+        k in d_lower
+        for k in (
+            "design",
+            "brand",
+            "branding",
+            "logo",
+            "visual",
+            "colour",
+            "color",
+            "typography",
+            "style guide",
+            "aesthetic",
+            "mockup",
+            "wireframe",
+            "theme",
+            "look and feel",
+        )
+    ):
+        return ("design_direction", "Design direction")
+
+    if any(k in d_lower for k in ("page", "sitemap", "navigation")):
+        return ("pages", "Required website pages")
+
+    if any(k in d_lower for k in ("payment", "checkout", "stripe", "paypal")):
+        return ("payments", "Online payment processing")
+
+    if any(k in d_lower for k in ("booking", "appointment", "reservation")):
+        return ("booking", "Online booking")
+
+    if any(k in d_lower for k in ("schedule", "timetable", "calendar")):
+        return ("schedule", "Class schedule display")
+
+    if any(k in d_lower for k in ("login", "authentication", "user account")):
+        return ("login", "User authentication")
+
+    if any(k in d_lower for k in ("content ownership", "copywriting", "photo", "content creation")):
+        return ("content_ownership", "Content ownership")
+
+    if any(k in d_lower for k in ("email service", "form backend", "form handling", "smtp", "contact form")):
+        return ("form_backend", "Contact form email delivery")
+
+    if any(k in d_lower for k in ("analytics", "tracking")):
+        return ("analytics", "Website analytics")
+
+    if any(k in d_lower for k in ("seo", "search engine")):
+        return ("seo", "SEO requirements")
+
+    if any(k in d_lower for k in ("maintenance", "ongoing support", "updates after launch")):
+        return ("maintenance", "Post-launch maintenance")
+
+    # Fallback check on combined text for budget
+    if "budget" in combined and "cost" in combined:
+        return ("budget", "Project budget")
+
+    return None
 
 
 def _split_combined_decision(decision: str) -> list[str]:
     """Split a Missing item if it combines multiple decisions via commas, 'and', or 'or'.
 
-    Ignores separators inside parenthetical clarifications like 'Content ownership (text and photos)'.
+    Ignores separators inside parenthetical clarifications and keeps
+    'Domain name and DNS' / 'Domain ownership and DNS management' as one decision.
     """
     cleaned = decision.strip().rstrip(".")
     if not cleaned:
         return []
+
+    if _DOMAIN_DNS_SINGLE_RE.match(cleaned):
+        return ["Domain name and DNS"]
 
     # Temporarily mask parenthetical groups so we never split inside '(...)'
     masked_groups: list[str] = []
@@ -69,10 +176,25 @@ def _split_combined_decision(decision: str) -> list[str]:
     if len(raw_parts) <= 1:
         return [cleaned]
 
+    # Re-combine adjacent "domain" + "dns" parts if they were split out of a larger list
+    merged_parts: list[str] = []
+    idx = 0
+    while idx < len(raw_parts):
+        curr = raw_parts[idx]
+        if (
+            idx + 1 < len(raw_parts)
+            and "domain" in curr.lower()
+            and "dns" in raw_parts[idx + 1].lower()
+        ):
+            merged_parts.append("Domain name and DNS")
+            idx += 2
+            continue
+        merged_parts.append(curr)
+        idx += 1
+
     normalized_parts: list[str] = []
     seen_keys: set[str] = set()
-    for part in raw_parts:
-        # Restore masked parenthetical groups
+    for part in merged_parts:
         for i, grp in enumerate(masked_groups):
             part = part.replace(f"__PAREN_{i}__", grp)
         item = _TRAILING_NOISE_RE.sub("", part).strip(" \t\r\n,;-")
@@ -109,74 +231,95 @@ def _missing_relevance_rank(decision: str, why_it_matters: str) -> int:
             "ecommerce",
             "integration",
             "cms",
+            "form backend",
+            "email service",
             "feature",
         )
     ):
         return 2
     if any(
         k in haystack
-        for k in ("content", "copy", "photo", "image", "text", "brand", "logo", "asset")
+        for k in ("design", "brand", "logo", "visual", "colour", "color", "content", "copy", "photo")
     ):
         return 3
-    if any(k in haystack for k in ("host", "domain", "deploy", "audience", "maintenance", "seo")):
+    if any(k in haystack for k in ("host", "deploy", "domain", "dns")):
         return 4
     return 5
-
-
-def _has_budget_missing_item(items: list[tuple[Optional[str], str, str]]) -> bool:
-    for _, decision, why in items:
-        combined = f"{decision} {why}".lower()
-        if any(k in combined for k in ("budget", "cost range", "target spend")):
-            return True
-    return False
 
 
 def _normalize_missing_items(
     original_text: str,
     raw_missing: list[RawMissingItem],
 ) -> tuple[list[MissingItem], dict[str, str]]:
-    """Enforce one decision per Missing item, ensure budget when absent, and cap at 6."""
-    expanded: list[tuple[Optional[str], str, str]] = []
-    seen_decisions: set[str] = set()
+    """Split combined Missing items, merge semantic duplicates, ensure budget, and cap at 6."""
+    # Each entry: [list_of_orig_ids, decision, why_it_matters, group_key_or_none]
+    deduped: list[list] = []
+    group_to_index: dict[str, int] = {}
+    seen_text_keys: dict[str, int] = {}
 
     for raw_item in raw_missing:
         parts = _split_combined_decision(raw_item.decision)
         for idx, part_decision in enumerate(parts):
-            key = re.sub(r"\s+", " ", _LEADING_FILLER_RE.sub("", part_decision.lower()).strip())
-            if key in seen_decisions:
-                continue
-            seen_decisions.add(key)
-            # Link original raw ID to the first split item; subsequent split items get fresh questions
             orig_id = raw_item.id if idx == 0 else None
-            expanded.append((orig_id, part_decision, raw_item.why_it_matters.strip()))
+            canonical = _canonical_missing_group(part_decision, raw_item.why_it_matters)
+
+            if canonical is not None:
+                group_key, canonical_label = canonical
+                if group_key in group_to_index:
+                    # Merge duplicate Missing item into the existing canonical item
+                    existing_idx = group_to_index[group_key]
+                    if orig_id:
+                        deduped[existing_idx][0].append(orig_id)
+                    continue
+                group_to_index[group_key] = len(deduped)
+                # Use canonical label when merging design/branding/hosting/domain/budget cleanly
+                final_label = (
+                    canonical_label
+                    if group_key in ("design_direction", "hosting", "domain", "budget")
+                    else part_decision
+                )
+                deduped.append([[orig_id] if orig_id else [], final_label, raw_item.why_it_matters.strip(), group_key])
+            else:
+                text_key = re.sub(
+                    r"\s+", " ", _LEADING_FILLER_RE.sub("", part_decision.lower()).strip()
+                )
+                if text_key in seen_text_keys:
+                    existing_idx = seen_text_keys[text_key]
+                    if orig_id:
+                        deduped[existing_idx][0].append(orig_id)
+                    continue
+                seen_text_keys[text_key] = len(deduped)
+                deduped.append([[orig_id] if orig_id else [], part_decision, raw_item.why_it_matters.strip(), None])
 
     # Always include a dedicated budget decision when budget is not specified in original_text
-    if not _BUDGET_MENTION_RE.search(original_text) and not _has_budget_missing_item(expanded):
-        expanded.insert(
+    if not _BUDGET_MENTION_RE.search(original_text) and "budget" not in group_to_index:
+        deduped.insert(
             0,
-            (
-                None,
-                "Project budget range",
-                "Knowing the target budget determines feasible scope, design complexity, and technical approach.",
-            ),
+            [
+                [],
+                "Project budget",
+                "Knowing your target budget determines feasible scope, design depth, and technology choices.",
+                "budget",
+            ],
         )
 
     # Sort by scope/cost relevance (stable sort preserves original order within each rank)
-    indexed = list(enumerate(expanded))
+    indexed = list(enumerate(deduped))
     indexed.sort(
         key=lambda pair: (
             _missing_relevance_rank(pair[1][1], pair[1][2]),
             pair[0],
         )
     )
-    capped = [item for _, item in indexed[:MAX_MISSING_ITEMS]]
+    capped = [entry for _, entry in indexed[:MAX_MISSING_ITEMS]]
 
     missing_items: list[MissingItem] = []
     missing_id_remap: dict[str, str] = {}
-    for idx, (orig_id, decision, why) in enumerate(capped, start=1):
+    for idx, (orig_ids, decision, why, _group) in enumerate(capped, start=1):
         new_id = f"M{idx}"
-        if orig_id:
-            missing_id_remap[orig_id] = new_id
+        for oid in orig_ids:
+            if oid:
+                missing_id_remap[oid] = new_id
         missing_items.append(
             MissingItem(
                 id=new_id,
@@ -188,56 +331,96 @@ def _normalize_missing_items(
     return missing_items, missing_id_remap
 
 
-def _synthesize_unclear_question(item: UnclearItem) -> ClarificationQuestion:
-    """Create a clear client-ready question for an Unclear item lacking a linked question."""
-    tag = item.ambiguity_tag
-    phrase = item.evidence_phrase
+def synthesize_unclear_question_text(
+    ambiguity_tag: str,
+    evidence_phrase: str,
+    requirement: str = "",
+) -> str:
+    """Build a direct, one-sentence client question with zero template wording."""
+    tag = ambiguity_tag.strip()
+    phrase = evidence_phrase.strip()
+    combined = f"{phrase} {requirement}".lower()
+
     if tag == "Contradiction":
-        q_text = f'Could you confirm which statement applies regarding "{phrase}" so we resolve the conflict?'
-    elif tag == "Missing Metric":
-        q_text = f'Could you specify a concrete target, metric, or exact date for "{phrase}"?'
-    elif tag == "Hidden Scope Multiplier":
-        q_text = f'What specific features and scope should be included for "{phrase}"?'
-    else:
-        q_text = f'Could you share examples or concrete criteria for what "{phrase}" means for this project?'
+        return f'Which option is final regarding "{phrase}" so we can lock the scope?'
+    if tag == "Missing Metric":
+        if any(k in combined for k in ("asap", "soon", "rush", "urgent", "quick")):
+            return f'What exact calendar date do you need the site launched by (instead of "{phrase}")?'
+        if any(k in combined for k in ("fast", "performance", "speed", "load")):
+            return "Do you have a specific page-load speed or traffic target the site must meet?"
+        if any(k in combined for k in ("affordable", "cheap", "budget")):
+            return "What is your target budget range for this project?"
+        return f'What exact number, target, or deadline defines "{phrase}"?'
+    if tag == "Hidden Scope Multiplier":
+        if any(k in combined for k in ("login", "account", "auth")):
+            return "Who needs to log in (customers, staff, or admin), and what should they be able to do once signed in?"
+        if any(k in combined for k in ("payment", "checkout")):
+            return "Which payment provider and currencies do you want integrated at checkout?"
+        return f'Which exact features should be included in "{phrase}" for this first release?'
+    if tag == "Pending Dependency":
+        if any(k in combined for k in ("email", "address", "contact")):
+            return "Which email address should the contact form send to?"
+        if any(k in combined for k in ("content", "text", "copy", "photo", "image")):
+            return "In what format will you send the content (finished text or rough notes)?"
+        if any(k in combined for k in ("logo", "brand", "asset", "design")):
+            return "In what file format and by which date will you share those brand assets?"
+        return f'What exact details will you provide for "{phrase}", and when will they be ready?'
+    # Subjective Adjective
+    if any(k in combined for k in ("modern", "clean", "beautiful", "professional", "sleek", "attractive")):
+        return f'Can you share 2–3 reference websites that match the "{phrase}" look you want?'
+    if any(k in combined for k in ("simple to use", "easy to use", "user-friendly", "intuitive")):
+        return "Which main visitor task should be the fastest and easiest to complete on the site?"
+    if "perfect" in combined:
+        return "Which devices and browsers must we test against before launch sign-off?"
+    return f'Can you share an example or concrete preference showing what "{phrase}" means to you?'
 
-    return ClarificationQuestion(
-        id="Q_TMP",
-        question=q_text,
-        related_item_id=item.id,
-        priority=1,
-        reason=item.explanation,
-        category=tag,
-    )
+
+def synthesize_missing_question_text(decision: str, why_it_matters: str = "") -> str:
+    """Build a direct, one-sentence client question for a Missing decision (no template wording)."""
+    canonical = _canonical_missing_group(decision, why_it_matters)
+    group_key = canonical[0] if canonical else None
+
+    if group_key == "budget":
+        return "What is your target budget range for this project?"
+    if group_key == "design_direction":
+        return "Do you have a logo, colours or brand guidelines I should follow?"
+    if group_key == "hosting":
+        return "Where should the site be hosted?"
+    if group_key == "domain":
+        return "Do you already own a domain name, and who will manage its DNS?"
+    if group_key == "pages":
+        return "Which exact pages should be included in the initial launch?"
+    if group_key == "content_ownership":
+        return "Will you supply the finished text and photos, or should I handle content creation?"
+    if group_key == "booking":
+        return "Should visitors book directly on the website or through an external booking link?"
+    if group_key == "payments":
+        return "Will customers pay online through the website, and if so which payment provider do you prefer?"
+    if group_key == "schedule":
+        return "Should the class schedule be edited manually on the site or synced from an external calendar?"
+    if group_key == "login":
+        return "Who needs to log in (customers, staff, or admin), and what should they access?"
+    if group_key == "form_backend":
+        return "Which email service or form handler should deliver submissions from the contact form?"
+    if group_key == "analytics":
+        return "Which analytics tool (such as Google Analytics or Plausible) would you like installed?"
+    if group_key == "seo":
+        return "Do you need basic meta tags only, or full keyword research and SEO copywriting?"
+    if group_key == "maintenance":
+        return "Who will handle content updates and technical maintenance after launch?"
+
+    clean_topic = decision.strip().rstrip(".?").lower()
+    return f"What specific setup or preference do you want for {clean_topic}?"
 
 
-def _synthesize_missing_question(item: MissingItem) -> ClarificationQuestion:
-    """Create a clear client-ready question for a Missing item lacking a linked question."""
-    lower = item.decision.lower()
-    if any(k in lower for k in ("budget", "cost", "pricing")):
-        q_text = "What is your target budget range for this project?"
-    elif any(k in lower for k in ("page", "sitemap")):
-        q_text = "Which specific pages or sections should be included in the initial launch?"
-    elif any(k in lower for k in ("content", "copy", "photo", "image", "asset")):
-        q_text = "Will you provide the website copy, photos, and brand assets, or should content creation be scoped?"
-    elif "booking" in lower:
-        q_text = "Do visitors need online booking functionality on the website, or only contact/inquiry details?"
-    elif "payment" in lower:
-        q_text = "Will the website need online payment processing, or will payments happen in person/offline?"
-    elif "schedule" in lower:
-        q_text = "Should the website display a live or regularly updated schedule, and how will it be managed?"
-    else:
-        clean_topic = item.decision.strip().rstrip(".?").lower()
-        q_text = f"Could you clarify your decision regarding {clean_topic}?"
-
-    return ClarificationQuestion(
-        id="Q_TMP",
-        question=q_text,
-        related_item_id=item.id,
-        priority=1,
-        reason=item.why_it_matters,
-        category="Missing Decision",
-    )
+def _is_near_duplicate_question(q1: str, q2: str) -> bool:
+    """Return True if two questions ask for essentially the same answer."""
+    t1 = {w for w in _WORD_RE.findall(q1.lower()) if w not in _Q_STOP_WORDS}
+    t2 = {w for w in _WORD_RE.findall(q2.lower()) if w not in _Q_STOP_WORDS}
+    if not t1 or not t2:
+        return False
+    overlap = len(t1 & t2) / min(len(t1), len(t2))
+    return overlap >= 0.78
 
 
 def question_urgency_sort_key(
@@ -249,9 +432,10 @@ def question_urgency_sort_key(
     1. Contradiction
     2. Missing Metric / deadline
     3. Hidden Scope Multiplier
-    4. Missing decisions (budget -> pages -> features -> content -> other)
-    5. Subjective Adjective
-    6. Other
+    4. Pending Dependency
+    5. Missing decisions (budget -> pages -> features -> design/content -> hosting/domain -> other)
+    6. Subjective Adjective
+    7. Other
     """
     cat_lower = category.strip().lower()
     if cat_lower == "contradiction":
@@ -260,12 +444,14 @@ def question_urgency_sort_key(
         return (2, 0, original_index)
     if cat_lower == "hidden scope multiplier":
         return (3, 0, original_index)
+    if cat_lower == "pending dependency":
+        return (4, 0, original_index)
     if cat_lower in ("missing decision", "missing"):
         sub_rank = _missing_relevance_rank(related_text, "")
-        return (4, sub_rank, original_index)
+        return (5, sub_rank, original_index)
     if cat_lower == "subjective adjective":
-        return (5, 0, original_index)
-    return (6, 0, original_index)
+        return (6, 0, original_index)
+    return (7, 0, original_index)
 
 
 def verify_and_normalize_analysis(
@@ -279,10 +465,11 @@ def verify_and_normalize_analysis(
 
     - Any Confirmed or Unclear item whose evidence_phrase cannot be located in
       original_text is removed and counted in dropped_count.
-    - Missing items are split to one decision per item, include budget if absent,
-      and are capped at 6.
-    - Every open Unclear (U#) and Missing (M#) item is guaranteed at least one
-      linked clarification question.
+    - Missing items are split to one decision per item, deduplicated/merged by
+      canonical topic, guaranteed to include budget if absent, and capped at 6.
+    - Template question wording is replaced with direct, one-sentence questions.
+    - Every open Unclear (U#) and Missing (M#) item is guaranteed a linked question
+      with no duplicates.
     - Questions are sorted in strict urgency order and numbered densely P1, P2, P3...
     """
     normalized_source = normalize_with_index_map(original_text)
@@ -360,7 +547,7 @@ def verify_and_normalize_analysis(
             )
         )
 
-    # Normalize Missing items: one decision per item, budget included if missing, max 6
+    # Normalize Missing items: split combined, merge duplicates, ensure budget, max 6
     missing, missing_id_remap = _normalize_missing_items(original_text, raw_output.missing)
     id_remap.update(missing_id_remap)
 
@@ -373,6 +560,8 @@ def verify_and_normalize_analysis(
     missing_by_id = {item.id: item for item in missing}
 
     normalized_questions: list[ClarificationQuestion] = []
+    seen_related_ids: set[str] = set()
+
     for raw_q in raw_output.questions:
         related_id: Optional[str] = None
         if raw_q.related_item_id:
@@ -383,16 +572,39 @@ def verify_and_normalize_analysis(
                 # Skip questions tied strictly to dropped (hallucinated) or pruned items
                 continue
 
+        # Avoid duplicate questions pointing at the same merged/deduped item
+        if related_id and related_id in seen_related_ids:
+            continue
+
         category = raw_q.category.strip()
+        q_text = raw_q.question.strip()
+
         if related_id and related_id in unclear_by_id:
-            category = unclear_by_id[related_id].ambiguity_tag
+            u_item = unclear_by_id[related_id]
+            category = u_item.ambiguity_tag
+            if _TEMPLATE_QUESTION_RE.search(q_text):
+                q_text = synthesize_unclear_question_text(
+                    u_item.ambiguity_tag, u_item.evidence_phrase, u_item.requirement
+                )
         elif related_id and related_id in missing_by_id:
+            m_item = missing_by_id[related_id]
             category = "Missing Decision"
+            if _TEMPLATE_QUESTION_RE.search(q_text):
+                q_text = synthesize_missing_question_text(
+                    m_item.decision, m_item.why_it_matters
+                )
+
+        # Skip near-duplicate questions that ask for the exact same answer
+        if any(_is_near_duplicate_question(q_text, existing.question) for existing in normalized_questions):
+            continue
+
+        if related_id:
+            seen_related_ids.add(related_id)
 
         normalized_questions.append(
             ClarificationQuestion(
                 id=f"Q{len(normalized_questions) + 1}",
-                question=raw_q.question.strip(),
+                question=q_text,
                 related_item_id=related_id,
                 priority=max(1, raw_q.priority),
                 reason=raw_q.reason.strip(),
@@ -400,15 +612,37 @@ def verify_and_normalize_analysis(
             )
         )
 
-    # Validation step: guarantee EVERY Unclear (U#) and Missing (M#) item has at least one linked question
+    # Validation step: guarantee EVERY Unclear (U#) and Missing (M#) item has a linked question
     covered_ids = {q.related_item_id for q in normalized_questions if q.related_item_id}
     for u_item in unclear:
         if u_item.id not in covered_ids:
-            normalized_questions.append(_synthesize_unclear_question(u_item))
+            normalized_questions.append(
+                ClarificationQuestion(
+                    id="Q_TMP",
+                    question=synthesize_unclear_question_text(
+                        u_item.ambiguity_tag, u_item.evidence_phrase, u_item.requirement
+                    ),
+                    related_item_id=u_item.id,
+                    priority=1,
+                    reason=u_item.explanation,
+                    category=u_item.ambiguity_tag,
+                )
+            )
             covered_ids.add(u_item.id)
     for m_item in missing:
         if m_item.id not in covered_ids:
-            normalized_questions.append(_synthesize_missing_question(m_item))
+            normalized_questions.append(
+                ClarificationQuestion(
+                    id="Q_TMP",
+                    question=synthesize_missing_question_text(
+                        m_item.decision, m_item.why_it_matters
+                    ),
+                    related_item_id=m_item.id,
+                    priority=1,
+                    reason=m_item.why_it_matters,
+                    category="Missing Decision",
+                )
+            )
             covered_ids.add(m_item.id)
 
     # Sort strictly by urgency order and assign dense gap-free priorities P1, P2, P3...

@@ -26,7 +26,11 @@ from reportlab.platypus import (
 )
 
 from app.schemas.export import ExportPdfRequest, ExportQuestionItem
-from app.services.analysis_pipeline import question_urgency_sort_key
+from app.services.analysis_pipeline import (
+    question_urgency_sort_key,
+    synthesize_missing_question_text,
+    synthesize_unclear_question_text,
+)
 
 # BriefReady Visual Identity
 NAVY = colors.HexColor("#010736")
@@ -639,15 +643,11 @@ def generate_brief_pdf(payload: ExportPdfRequest) -> bytes:
 
     for u in payload.unresolved_items:
         if u.id not in covered_ids:
-            phrase_ref = f'"{u.evidence_phrase}"' if u.evidence_phrase else u.requirement
-            if u.ambiguity_tag.lower() == "contradiction":
-                q_text = f"Could you clarify the conflicting requirement around {phrase_ref}?"
-            elif u.ambiguity_tag.lower() == "missing metric":
-                q_text = f"Could you provide a concrete deadline or measurable target for {phrase_ref}?"
-            elif u.ambiguity_tag.lower() == "hidden scope multiplier":
-                q_text = f"What specific capabilities should be included for {phrase_ref}?"
-            else:
-                q_text = f"Could you share examples or clear criteria for what {phrase_ref} means?"
+            q_text = synthesize_unclear_question_text(
+                u.ambiguity_tag,
+                u.evidence_phrase or u.requirement,
+                u.requirement,
+            )
             prepared_questions.append(
                 ExportQuestionItem(
                     id=f"Q{len(prepared_questions) + 1}",
@@ -662,11 +662,7 @@ def generate_brief_pdf(payload: ExportPdfRequest) -> bytes:
 
     for m in payload.missing_decisions:
         if m.id not in covered_ids:
-            lower_dec = m.decision.lower()
-            if any(k in lower_dec for k in ("budget", "cost", "price")):
-                q_text = "What is your target budget range for this project?"
-            else:
-                q_text = f"Could you clarify your decision regarding {m.decision.strip().rstrip('.?').lower()}?"
+            q_text = synthesize_missing_question_text(m.decision, m.why_it_matters)
             prepared_questions.append(
                 ExportQuestionItem(
                     id=f"Q{len(prepared_questions) + 1}",

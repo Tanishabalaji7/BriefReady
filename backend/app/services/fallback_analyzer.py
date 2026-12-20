@@ -399,6 +399,41 @@ def _extract_confirmed_items(text: str, unclear_spans: list[tuple[int, int]]) ->
     return confirmed
 
 
+PENDING_DEPENDENCY_PATTERNS: list[tuple[re.Pattern[str], str, str, str]] = [
+    (
+        re.compile(
+            r"\b(?:the\s+(?:email\s+)?address\s+I\s+(?:give|send|share\s+with)\s+you|"
+            r"email\s+address\s+(?:later|soon|to\s+be\s+provided))\b",
+            re.IGNORECASE,
+        ),
+        "Recipient email address for contact form not yet provided",
+        "The contact form cannot be configured and tested until the exact destination email address is supplied.",
+        "Which email address should the contact form send to?",
+    ),
+    (
+        re.compile(
+            r"\b(?:I'll|I\s+will|we'll|we\s+will)\s+(?:send|provide|share|email)\s+"
+            r"(?:the\s+|our\s+|my\s+)?(?:content|copy|text|photos?|images?|assets?|materials?)"
+            r"(?:\s+and\s+(?:photos?|images?|copy|text|assets?))?",
+            re.IGNORECASE,
+        ),
+        "Client-supplied content and media pending delivery",
+        "Knowing the exact format of incoming text and photos prevents layout delays and last-minute editing work.",
+        "In what format will you send the content (finished text or rough notes)?",
+    ),
+    (
+        re.compile(
+            r"\b(?:I'll|I\s+will|we'll|we\s+will)\s+(?:send|provide|share)\s+"
+            r"(?:the\s+|our\s+|my\s+)?(?:logo|brand(?:ing)?|brand\s+guidelines|colors?|colours?)\b",
+            re.IGNORECASE,
+        ),
+        "Client-supplied brand assets pending delivery",
+        "Design implementation depends on receiving usable logo and brand files in the expected format.",
+        "In what file format and by which date will you share the logo and brand assets?",
+    ),
+]
+
+
 def _extract_missing_decisions(text: str) -> list[tuple[str, str, str]]:
     """Return single-decision relevant missing items as (decision, why_it_matters, question)."""
     lower = text.lower()
@@ -408,20 +443,23 @@ def _extract_missing_decisions(text: str) -> list[tuple[str, str, str]]:
     if not _BUDGET_RE.search(text) and not re.search(r"\bbudget\s+(?:is|of)\b", lower):
         missing.append(
             (
-                "Project budget range",
+                "Project budget",
                 "Knowing the budget range helps prioritize essential features versus future-phase enhancements.",
-                "What budget range are you planning for this project?",
+                "What is your target budget range for this project?",
             )
         )
 
-    # 2. Required website pages
+    # 2. Required website pages (skip if client explicitly listed pages e.g. '4-page ... (Home, About, ...)')
     if any(k in lower for k in ("website", "site", "web app", "portal", "landing page")):
-        if not re.search(r"\b(?:pages?\s*:|home\s+page|about\s+page|contact\s+page|sitemap)\b", lower):
+        if not re.search(
+            r"\b(?:\d+-?page|pages?\s*:|home\s*,\s*about|home\s+page|about\s+page|contact\s+page|sitemap)\b",
+            lower,
+        ):
             missing.append(
                 (
                     "Required website pages",
                     "The exact list of pages directly determines design and development scope.",
-                    "Which specific pages or sections should be included in the initial launch?",
+                    "Which exact pages should be included in the initial launch?",
                 )
             )
 
@@ -432,7 +470,7 @@ def _extract_missing_decisions(text: str) -> list[tuple[str, str, str]]:
                 (
                     "Class schedule display",
                     "Displaying a static timetable versus a live synced schedule significantly changes implementation effort.",
-                    "Should the website display a class schedule, and how often will it need updates?",
+                    "Should the class schedule be edited manually on the site or synced from an external calendar?",
                 )
             )
         if not re.search(r"\b(?:booking|book\s+online|reservations?)\b", lower):
@@ -440,7 +478,7 @@ def _extract_missing_decisions(text: str) -> list[tuple[str, str, str]]:
                 (
                     "Online class booking",
                     "Adding class booking introduces third-party integration or custom scheduling complexity.",
-                    "Do visitors need to book classes online through the website?",
+                    "Should visitors book classes directly on the website or through an external booking link?",
                 )
             )
 
@@ -451,7 +489,7 @@ def _extract_missing_decisions(text: str) -> list[tuple[str, str, str]]:
                 (
                     "Online product ordering",
                     "A catalog showcase site is significantly smaller in scope than a full online ordering workflow.",
-                    "Should visitors only browse products, or do they also need to place orders online?",
+                    "Should visitors only browse products, or should they also place orders online?",
                 )
             )
 
@@ -461,7 +499,7 @@ def _extract_missing_decisions(text: str) -> list[tuple[str, str, str]]:
                 (
                     "Online payment processing",
                     "Adding payment processing requires gateway setup, security handling, taxes, and receipt workflows.",
-                    "Will the website need online payment processing, or will purchases happen offline?",
+                    "Will customers pay online through the website, and if so which payment provider do you prefer?",
                 )
             )
 
@@ -472,27 +510,36 @@ def _extract_missing_decisions(text: str) -> list[tuple[str, str, str]]:
                 (
                     "Expected login capabilities",
                     "Clarifying who logs in and what authenticated users can do prevents unexpected backend scope.",
-                    "Who needs to log in (customers, staff, or admin only), and what should they be able to do once signed in?",
+                    "Who needs to log in (customers, staff, or admin), and what should they access?",
                 )
             )
 
-    # 6. Content ownership
-    if not re.search(r"\b(?:copywriting|photos?\s+provided|content\s+ready)\b", lower):
+    # 6. Single Design direction decision (if no brand guide/logo/design specified)
+    if not re.search(r"\b(?:brand\s+guide|figma|mockup|wireframe|design\s+system)\b", lower):
         missing.append(
             (
-                "Content ownership",
-                "Unclear ownership of text copy and photography often delays project timelines.",
-                "Will you provide the website text copy and photos, or should content creation be included?",
+                "Design direction",
+                "Knowing whether brand guidelines or design references exist determines visual design effort.",
+                "Do you have a logo, colours or brand guidelines I should follow?",
             )
         )
 
-    # 7. Hosting preference
-    if not re.search(r"\b(?:hosting|domain|vercel|netlify|aws|shopify|wordpress|squarespace)\b", lower):
+    # 7. Separate Website hosting and Domain/DNS decisions
+    if not re.search(r"\b(?:hosting|vercel|netlify|aws|cloudflare|shopify|wordpress|squarespace)\b", lower):
         missing.append(
             (
-                "Hosting preference",
-                "Hosting constraints affect architecture choices and recurring operational costs.",
-                "Do you already have a hosting provider and domain, or do you need setup recommendations?",
+                "Website hosting",
+                "Hosting platform choice affects build setup, deployment workflow, and recurring costs.",
+                "Where should the site be hosted?",
+            )
+        )
+
+    if not re.search(r"\b(?:domain|dns)\b", lower):
+        missing.append(
+            (
+                "Domain name and DNS",
+                "Confirming domain ownership and DNS access avoids launch-day delays.",
+                "Do you already own a domain name, and who will manage its DNS?",
             )
         )
 
@@ -614,7 +661,44 @@ def analyze_with_fallback(text: str) -> RawAnalysisOutput:
             )
             question_idx += 1
 
-    # 4. Subjective Adjectives (priority 5)
+    # 3b. Pending Dependencies (client will provide something later)
+    seen_dep_phrases: set[str] = set()
+    for pattern, req, explanation, q_text in PENDING_DEPENDENCY_PATTERNS:
+        for match in pattern.finditer(text):
+            start, end = match.start(), match.end()
+            if _overlaps_any(start, end, claimed_unclear_spans):
+                continue
+            phrase = match.group(0).strip()
+            norm = re.sub(r"\s+", " ", phrase.lower())
+            if norm in seen_dep_phrases:
+                continue
+            seen_dep_phrases.add(norm)
+            claimed_unclear_spans.append((start, end))
+
+            item_id = f"U{unclear_idx}"
+            unclear_idx += 1
+            unclear_items.append(
+                RawUnclearItem(
+                    id=item_id,
+                    requirement=req,
+                    evidence_phrase=phrase,
+                    ambiguity_tag="Pending Dependency",
+                    explanation=explanation,
+                )
+            )
+            questions.append(
+                RawQuestionItem(
+                    id=f"Q{question_idx}",
+                    question=q_text,
+                    related_item_id=item_id,
+                    priority=4,
+                    reason=explanation,
+                    category="Pending Dependency",
+                )
+            )
+            question_idx += 1
+
+    # 4. Subjective Adjectives (priority 6)
     seen_subj_phrases: set[str] = set()
     seen_subj_questions: set[str] = set()
     for pattern, req, explanation, q_text in SUBJECTIVE_PATTERNS:
