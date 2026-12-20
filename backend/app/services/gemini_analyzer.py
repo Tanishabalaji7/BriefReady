@@ -25,7 +25,8 @@ No assumption becomes a confirmed requirement without direct verbatim evidence f
 Analyze the raw client request (which may be a single message, multiple pasted messages, or a multi-speaker conversation with conflicting statements) and return ONLY valid JSON matching the exact schema below.
 
 STRICT RULES:
-1. Extract ONLY requirements explicitly stated in the request.
+1. Extract ONLY requirements explicitly stated in the request. Create a SEPARATE "confirmed" item for EVERY explicit deliverable, technology, fixed deadline, or functional action in the request — EVEN IF one detail of that action is pending or unclear.
+   - Example: "Contact form should email me at the address I give you" MUST create a Confirmed item "Contact form that emails the client" (evidence_phrase: "Contact form should email me") AND a separate Unclear "Pending Dependency" item for the missing address (evidence_phrase: "at the address I give you").
 2. NEVER invent client requirements or convert assumptions into confirmed requirements.
 3. For EVERY item in "confirmed" and "unclear", include an exact verbatim "evidence_phrase" copied directly from the client's request text. Do not paraphrase evidence_phrase.
 4. Keep "evidence_phrase" concise and specific (the exact phrase supporting that item).
@@ -34,7 +35,7 @@ STRICT RULES:
    - "Missing Metric": Requirements lacking measurable targets, deadlines, budgets, or bounds (e.g., ASAP, soon, fast, high performance, affordable).
    - "Hidden Scope Multiplier": Small-sounding requests that imply major unstated work (e.g., simple login, simple login system, user accounts, admin panel, payments, chat, booking). Treat these as scope risks to clarify, NOT confirmed features.
    - "Contradiction": Two or more statements in the request that conflict with each other (e.g., conflicting launch dates, budgets, platforms, or feature toggles). Create unclear items highlighting the conflicting phrases so the user sees the conflict clearly.
-   - "Pending Dependency": Whenever the client says they will provide something later (e.g., "the address I give you", "I'll send the content", "I'll send the content and photos by 5 January", "will share assets later"), create an unclear item tagged "Pending Dependency" with that exact verbatim phrase, and write a linked question asking specifically for what is needed (e.g., "Which email address should the contact form send to?" or "In what format will you send the content (finished text or rough notes)?").
+   - "Pending Dependency": Whenever the client says they will provide something later (e.g., "the address I give you", "I'll send the content and photos by 5 January", "I'll share it"), create an unclear item tagged "Pending Dependency" with that exact verbatim phrase. Its single focused linked question MUST cover everything the explanation says is unspecified (for example, format, delivery method, and photo readiness in one focused question for pending content/photos, or the exact destination email address for a pending email).
 6. For "missing", identify only relevant project decisions that are NOT provided in the request (such as budget, design direction, website hosting, domain/DNS, required pages when not listed, specific feature needs). NEVER attach evidence phrases to "missing" items.
    - ONE DECISION PER MISSING ITEM: Never combine several decisions in one Missing item. If an item contains 'or', 'and' or a comma list of decisions, split it.
    - NO DUPLICATES: Before writing questions, merge Missing items that ask for the same decision (for example, "Design assets" and "Branding" or "Visual style" must be merged into ONE "Design direction" item).
@@ -44,17 +45,19 @@ STRICT RULES:
 7. Generate practical, concise, client-ready clarification "questions".
    - EVERY Unclear (U#) item and EVERY Missing (M#) item MUST have at least one linked question with "related_item_id" set to its exact item ID (e.g., "U1", "M1").
    - NO DUPLICATE QUESTIONS: Never write two questions whose answer would be the same.
-   - NO TEMPLATE WORDING: Never write "Could you clarify your decision regarding X" or generic filler. Every question must name the exact concrete thing the client needs to answer so they can reply in one sentence (e.g., "Do you have a logo, colours or brand guidelines I should follow?", "Where should the site be hosted?", "Do you already own a domain name, and who will manage its DNS?", "Which email address should the contact form send to?", "In what format will you send the content (finished text or rough notes)?").
+   - NO TEMPLATE WORDING: Never write "Could you clarify your decision regarding X" or generic filler. Every question must name the exact concrete thing the client needs to answer so they can reply in one sentence.
+   - PENDING DEPENDENCY QUESTIONS: Each pending item gets one focused question covering every unspecified detail noted in its explanation (such as format, delivery method, and photos).
    - ONE DECISION PER QUESTION: Do not combine two separate decisions with "and" or "or" (domain ownership and DNS management count as one decision).
+   - CONSEQUENCE-BASED REASONS: Every question's "reason" MUST state what goes wrong, breaks, gets delayed, or changes in scope/cost without the answer. NEVER restate the question and NEVER write filler like "Clarifies the missing X", "Identifies the project budget", or "Resolves the missing X".
    - Always include a budget question when budget is missing.
    - Number priorities sequentially starting at 1 with NO GAPS (1, 2, 3, ...), where 1 is the most urgent.
    - Order questions strictly from most urgent to least urgent:
      1) Contradictions first
-     2) Missing Metric / deadline second
-     3) Hidden Scope Multiplier third
-     4) Pending Dependency fourth
-     5) Missing decisions that change scope or cost (budget, pages, features, design direction, hosting, domain) fifth
-     6) Subjective Adjectives sixth
+     2) Project budget (P1 whenever budget is missing and there are no contradictions)
+     3) Items that change scope or cost (design direction, features, pages, hidden scope multipliers, rush deadlines/missing metrics)
+     4) Pending Dependencies
+     5) Hosting and Domain (Website hosting, then Domain name and DNS)
+     6) Subjective Adjectives
    - Set "category" to the matching ambiguity tag ("Contradiction", "Missing Metric", "Hidden Scope Multiplier", "Pending Dependency", "Subjective Adjective") or "Missing Decision".
 8. Use sequential IDs: C1, C2... for confirmed; U1, U2... for unclear; M1, M2... for missing; Q1, Q2... for questions.
 9. Do NOT include approval flags or character offsets — the server computes offsets and enforces approval state.

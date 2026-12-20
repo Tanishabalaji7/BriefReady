@@ -59,6 +59,15 @@ _TEMPLATE_QUESTION_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Weak restatement reasons that do not explain what goes wrong or changes without the answer
+_WEAK_REASON_RE = re.compile(
+    r"^(?:clarif(?:ies|y|ying)|identif(?:ies|y|ying)|resolv(?:es|e|ing)|"
+    r"establish(?:es|ing)|address(?:es|ing)|confirm(?:s|ing)|determin(?:es|ing))\s+"
+    r"(?:the\s+|your\s+|this\s+|a\s+)?(?:missing|pending|subjective|project|overall|unclear|"
+    r"conflicting|hosting|domain|budget|visual|design|content|required|specific|contact)\b",
+    re.IGNORECASE,
+)
+
 _WORD_RE = re.compile(r"[a-z0-9]{3,}")
 _Q_STOP_WORDS = {
     "the", "and", "for", "that", "this", "with", "you", "your", "will", "should",
@@ -364,10 +373,13 @@ def synthesize_unclear_question_text(
         if any(k in combined for k in ("email", "address", "contact")):
             return "Which email address should the contact form send to?"
         if any(k in combined for k in ("content", "text", "copy", "photo", "image")):
-            return "In what format will you send the content (finished text or rough notes)?"
+            return (
+                "In what format (finished text or rough notes, and ready-to-use photos) "
+                "and by which delivery method will you send the content and photos?"
+            )
         if any(k in combined for k in ("logo", "brand", "asset", "design")):
-            return "In what file format and by which date will you share those brand assets?"
-        return f'What exact details will you provide for "{phrase}", and when will they be ready?'
+            return "In what file format, delivery method, and by which date will you share those brand assets?"
+        return f'What exact details will you provide for "{phrase}", how will you send them, and when will they be ready?'
     # Subjective Adjective
     if any(k in combined for k in ("modern", "clean", "beautiful", "professional", "sleek", "attractive")):
         return f'Can you share 2–3 reference websites that match the "{phrase}" look you want?'
@@ -426,35 +438,120 @@ def _is_near_duplicate_question(q1: str, q2: str) -> bool:
     return overlap >= 0.78
 
 
+_CONSEQUENCE_WORD_RE = re.compile(
+    r"\b(?:without|otherwise|risks?|delays?|delayed|blocks?|blocked|cannot|can't|"
+    r"rework|cost|costs|overrun|fails?|stall|stalls|extra|changes?|slip|prevent|prevents)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_weak_reason(reason: str) -> bool:
+    cleaned = reason.strip()
+    if len(cleaned) < 20:
+        return True
+    if _WEAK_REASON_RE.search(cleaned):
+        if not _CONSEQUENCE_WORD_RE.search(cleaned):
+            return True
+    return False
+
+
+def synthesize_impact_reason(
+    category: str,
+    topic_text: str,
+    fallback_explanation: str = "",
+) -> str:
+    """Return a consequence-based reason stating what goes wrong or changes without the answer."""
+    cat_lower = category.strip().lower()
+    lower = f"{topic_text} {fallback_explanation}".lower()
+
+    if cat_lower == "contradiction":
+        return "Proceeding before resolving this conflict risks building to the wrong deadline, budget, or scope and triggering rework."
+    if cat_lower == "missing metric":
+        if any(k in lower for k in ("asap", "rush", "soon", "deadline", "launch", "date")):
+            return "Without a fixed target date, milestone scheduling and rush-fee estimates cannot be confirmed and launch expectations may slip."
+        return "Without a measurable target, acceptance criteria remain untestable and could cause post-delivery disputes."
+    if cat_lower == "hidden scope multiplier":
+        if any(k in lower for k in ("login", "account", "auth")):
+            return "Adding full registration, password recovery, and roles instead of basic access can double backend effort and delay launch."
+        return "Unscoped supporting features hidden inside this request can expand development hours and cost unexpectedly."
+    if cat_lower == "pending dependency":
+        if any(k in lower for k in ("email", "address", "contact")):
+            return "Without the destination email address, contact form delivery cannot be configured or end-to-end tested before launch."
+        if any(k in lower for k in ("content", "copy", "text", "photo", "image")):
+            return "If raw notes or unedited photos arrive late or in an unexpected format, extra copywriting and media prep will delay the build."
+        return "Work depending on this promised client input will stall and compress testing time if delivery format or timing slips."
+    if cat_lower == "subjective adjective":
+        return "Without concrete visual references, the first design pass may miss your taste and require unpaid revision rounds."
+
+    # Missing Decision consequences
+    if any(k in lower for k in ("budget", "cost", "price", "spend")):
+        return "Without a budget range, the proposal may over-engineer features or require re-scoping after work begins."
+    if any(k in lower for k in ("design", "brand", "logo", "colour", "color", "visual")):
+        return "Creating branding and custom visual design from scratch adds significant design hours compared to following existing guidelines."
+    if any(k in lower for k in ("page", "sitemap")):
+        return "Each additional page adds design, layout, and QA work, directly changing both timeline and estimate."
+    if any(k in lower for k in ("booking", "payment", "checkout", "order", "schedule")):
+        return "Integrating third-party booking or payment flows adds backend, security, and testing scope compared to an informational site."
+    if any(k in lower for k in ("host", "deploy", "server")):
+        return "Hosting choice changes build configuration, form-handling options, and ongoing monthly fees for the client."
+    if any(k in lower for k in ("domain", "dns")):
+        return "Missing domain ownership or DNS access on launch day will prevent pointing the live site to your URL on schedule."
+    if any(k in lower for k in ("content", "copy", "photo")):
+        return "If copywriting or photography falls on the developer instead of the client, both project cost and delivery time increase."
+
+    return "Leaving this decision open risks scope assumptions that can trigger mid-project rework or schedule delays."
+
+
 def question_urgency_sort_key(
     category: str,
     related_text: str = "",
     original_index: int = 0,
 ) -> tuple[int, int, int]:
     """Return strict urgency ordering:
-    1. Contradiction
-    2. Missing Metric / deadline
-    3. Hidden Scope Multiplier
-    4. Pending Dependency
-    5. Missing decisions (budget -> pages -> features -> design/content -> hosting/domain -> other)
-    6. Subjective Adjective
-    7. Other
+    1. Contradiction (always first)
+    2. Project budget (P1 whenever budget is missing and no contradictions exist)
+    3. Items that change scope or cost (design, features, pages, hidden scope multipliers, missing metrics)
+    4. Pending Dependencies
+    5. Hosting and Domain (Website hosting, then Domain name and DNS)
+    6. Other Missing Decisions
+    7. Subjective Adjectives
+    8. Other
     """
     cat_lower = category.strip().lower()
+    lower_rel = related_text.lower()
+
     if cat_lower == "contradiction":
         return (1, 0, original_index)
+
+    if cat_lower in ("missing decision", "missing"):
+        canonical = _canonical_missing_group(related_text, "")
+        group_key = canonical[0] if canonical else None
+        if group_key == "budget" or any(k in lower_rel for k in ("budget", "cost range", "allocated budget")):
+            return (2, 0, original_index)
+        if group_key in ("design_direction",):
+            return (3, 2, original_index)
+        if group_key in ("pages", "booking", "payments", "schedule", "login", "form_backend"):
+            return (3, 3, original_index)
+        if group_key in ("content_ownership",):
+            return (3, 4, original_index)
+        if group_key == "hosting" or ("host" in lower_rel and "domain" not in lower_rel):
+            return (5, 0, original_index)
+        if group_key == "domain" or ("domain" in lower_rel or "dns" in lower_rel):
+            return (5, 1, original_index)
+        # Other scope-affecting missing decisions before hosting/domain if feature-like, else tier 6
+        if _missing_relevance_rank(related_text, "") <= 3:
+            return (3, 5, original_index)
+        return (6, 0, original_index)
+
     if cat_lower == "missing metric":
-        return (2, 0, original_index)
-    if cat_lower == "hidden scope multiplier":
         return (3, 0, original_index)
+    if cat_lower == "hidden scope multiplier":
+        return (3, 1, original_index)
     if cat_lower == "pending dependency":
         return (4, 0, original_index)
-    if cat_lower in ("missing decision", "missing"):
-        sub_rank = _missing_relevance_rank(related_text, "")
-        return (5, sub_rank, original_index)
     if cat_lower == "subjective adjective":
-        return (6, 0, original_index)
-    return (7, 0, original_index)
+        return (7, 0, original_index)
+    return (8, 0, original_index)
 
 
 def _find_missing_pending_promises(
@@ -623,10 +720,15 @@ def verify_and_normalize_analysis(
 
         category = raw_q.category.strip()
         q_text = raw_q.question.strip()
+        q_reason = raw_q.reason.strip()
+        topic_for_reason = q_text
+        fallback_expl = ""
 
         if related_id and related_id in unclear_by_id:
             u_item = unclear_by_id[related_id]
             category = u_item.ambiguity_tag
+            topic_for_reason = f"{u_item.requirement} {u_item.evidence_phrase}"
+            fallback_expl = u_item.explanation
             if _TEMPLATE_QUESTION_RE.search(q_text):
                 q_text = synthesize_unclear_question_text(
                     u_item.ambiguity_tag, u_item.evidence_phrase, u_item.requirement
@@ -634,10 +736,15 @@ def verify_and_normalize_analysis(
         elif related_id and related_id in missing_by_id:
             m_item = missing_by_id[related_id]
             category = "Missing Decision"
+            topic_for_reason = f"{m_item.decision} {m_item.why_it_matters}"
+            fallback_expl = m_item.why_it_matters
             if _TEMPLATE_QUESTION_RE.search(q_text):
                 q_text = synthesize_missing_question_text(
                     m_item.decision, m_item.why_it_matters
                 )
+
+        if _is_weak_reason(q_reason):
+            q_reason = synthesize_impact_reason(category, topic_for_reason, fallback_expl)
 
         # Skip near-duplicate questions that ask for the exact same answer
         if any(_is_near_duplicate_question(q_text, existing.question) for existing in normalized_questions):
@@ -652,7 +759,7 @@ def verify_and_normalize_analysis(
                 question=q_text,
                 related_item_id=related_id,
                 priority=max(1, raw_q.priority),
-                reason=raw_q.reason.strip(),
+                reason=q_reason,
                 category=category,
             )
         )
@@ -661,6 +768,15 @@ def verify_and_normalize_analysis(
     covered_ids = {q.related_item_id for q in normalized_questions if q.related_item_id}
     for u_item in unclear:
         if u_item.id not in covered_ids:
+            u_reason = (
+                synthesize_impact_reason(
+                    u_item.ambiguity_tag,
+                    f"{u_item.requirement} {u_item.evidence_phrase}",
+                    u_item.explanation,
+                )
+                if _is_weak_reason(u_item.explanation)
+                else u_item.explanation
+            )
             normalized_questions.append(
                 ClarificationQuestion(
                     id="Q_TMP",
@@ -669,13 +785,22 @@ def verify_and_normalize_analysis(
                     ),
                     related_item_id=u_item.id,
                     priority=1,
-                    reason=u_item.explanation,
+                    reason=u_reason,
                     category=u_item.ambiguity_tag,
                 )
             )
             covered_ids.add(u_item.id)
     for m_item in missing:
         if m_item.id not in covered_ids:
+            m_reason = (
+                synthesize_impact_reason(
+                    "Missing Decision",
+                    f"{m_item.decision} {m_item.why_it_matters}",
+                    m_item.why_it_matters,
+                )
+                if _is_weak_reason(m_item.why_it_matters)
+                else m_item.why_it_matters
+            )
             normalized_questions.append(
                 ClarificationQuestion(
                     id="Q_TMP",
@@ -684,7 +809,7 @@ def verify_and_normalize_analysis(
                     ),
                     related_item_id=m_item.id,
                     priority=1,
-                    reason=m_item.why_it_matters,
+                    reason=m_reason,
                     category="Missing Decision",
                 )
             )

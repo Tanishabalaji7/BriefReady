@@ -396,9 +396,10 @@ def test_combined_missing_items_split_capped_at_six_and_all_open_items_get_dense
     for m in res.missing:
         assert m.id in linked
 
-    # Dense sequential priorities P1..PN with no gaps, Missing Metric before Missing Decision before Subjective Adjective
+    # Dense sequential priorities P1..PN with no gaps:
+    # No contradictions -> P1 is Budget, then scope/cost items, then Subjective Adjective last
     assert [q.priority for q in res.questions] == list(range(1, len(res.questions) + 1))
-    assert res.questions[0].category == "Missing Metric"
+    assert "budget" in res.questions[0].question.lower()
     assert res.questions[-1].category == "Subjective Adjective"
 
 
@@ -530,4 +531,85 @@ def test_never_empty_pending_dependency_check_regenerates_when_gemini_returns_em
     linked = {q.related_item_id for q in res.questions}
     for u in pending:
         assert u.id in linked
+
+
+def test_priority_order_budget_then_scope_then_pending_then_hosting_domain_and_consequence_reasons():
+    text = (
+        "Please build a 4-page portfolio website (Home, About, Projects, Contact) in React. "
+        "I'll send the content and photos by 5 January, and the site must go live by 20 January. "
+        "Contact form should email me at the address I give you."
+    )
+    raw = RawAnalysisOutput(
+        confirmed=[
+            RawConfirmedItem(
+                id="C1",
+                requirement="Contact form that emails the client",
+                evidence_phrase="Contact form should email me",
+            ),
+        ],
+        unclear=[
+            RawUnclearItem(
+                id="U1",
+                requirement="Content and photos delivery pending",
+                evidence_phrase="I'll send the content and photos by 5 January",
+                ambiguity_tag="Pending Dependency",
+                explanation="Format, delivery method, and photo readiness are unspecified.",
+            ),
+            RawUnclearItem(
+                id="U2",
+                requirement="Contact form email address pending",
+                evidence_phrase="at the address I give you",
+                ambiguity_tag="Pending Dependency",
+                explanation="Recipient email is not provided yet.",
+            ),
+        ],
+        missing=[
+            RawMissingItem(id="M1", decision="Website hosting", why_it_matters="Deployment choice."),
+            RawMissingItem(id="M2", decision="Domain name and DNS", why_it_matters="Live URL setup."),
+            RawMissingItem(id="M3", decision="Design direction", why_it_matters="Visual design scope."),
+        ],
+        questions=[
+            RawQuestionItem(
+                id="Q1",
+                question="Where should the site be hosted?",
+                related_item_id="M1",
+                priority=1,
+                reason="Clarifies the missing hosting preference.",  # Weak reason -> must be upgraded!
+                category="Missing Decision",
+            ),
+            RawQuestionItem(
+                id="Q2",
+                question="Do you already own a domain name, and who will manage its DNS?",
+                related_item_id="M2",
+                priority=2,
+                reason="Identifies the domain setup.",  # Weak reason -> must be upgraded!
+                category="Missing Decision",
+            ),
+            RawQuestionItem(
+                id="Q3",
+                question="Do you have a logo, colours or brand guidelines I should follow?",
+                related_item_id="M3",
+                priority=3,
+                reason="Clarifies the visual design direction.",  # Weak reason -> must be upgraded!
+                category="Missing Decision",
+            ),
+        ],
+    )
+
+    res = verify_and_normalize_analysis(text, raw, analysis_mode="gemini")
+    # Priority order: P1 Budget -> P2 Design (scope/cost) -> P3/P4 Pending Dependencies -> P5 Hosting -> P6 Domain
+    qs = res.questions
+    assert [q.priority for q in qs] == [1, 2, 3, 4, 5, 6]
+    assert "budget" in qs[0].question.lower()
+    assert "logo" in qs[1].question.lower() or "design" in qs[1].question.lower()
+    assert qs[2].category == "Pending Dependency"
+    assert qs[3].category == "Pending Dependency"
+    assert "hosted" in qs[4].question.lower()
+    assert "domain" in qs[5].question.lower() and "dns" in qs[5].question.lower()
+
+    # None of the reasons may be lazy restatements like "Clarifies the missing..."
+    for q in qs:
+        assert not q.reason.lower().startswith("clarifies the missing")
+        assert not q.reason.lower().startswith("identifies the")
+        assert not q.reason.lower().startswith("clarifies the visual")
 

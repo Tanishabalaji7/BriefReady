@@ -385,6 +385,15 @@ def _extract_confirmed_items(text: str, unclear_spans: list[tuple[int, int]]) ->
         req = phrase[0].upper() + phrase[1:]
         add_if_valid(req, phrase)
 
+    # Pattern 3b: Explicit functional actions even when one detail is pending (e.g. "Contact form should email me")
+    functional_action_re = re.compile(
+        r"\b(contact\s+form\s+(?:should|must|will|needs\s+to)\s+(?:email|send\s+(?:an?\s+)?email\s+to)\s+(?:me|us|the\s+client))\b",
+        re.IGNORECASE,
+    )
+    for match in functional_action_re.finditer(text):
+        phrase = _clean_phrase(match.group(1))
+        add_if_valid("Contact form that emails the client", phrase)
+
     # Pattern 4: Fallback sentence-level explicit "I need / We need / Build / Create" if nothing matched yet
     if not confirmed:
         fallback_need_re = re.compile(
@@ -418,8 +427,8 @@ PENDING_DEPENDENCY_PATTERNS: list[tuple[re.Pattern[str], str, str, str]] = [
             re.IGNORECASE,
         ),
         "Client-supplied content and media pending delivery",
-        "Knowing the exact format of incoming text and photos prevents layout delays and last-minute editing work.",
-        "In what format will you send the content (finished text or rough notes)?",
+        "If rough notes or unedited photos arrive late or via an unexpected method, extra copywriting and media prep will delay the build.",
+        "In what format (finished text or rough notes, and ready-to-use photos) and by which delivery method will you send the content and photos?",
     ),
     (
         re.compile(
