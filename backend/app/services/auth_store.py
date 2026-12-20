@@ -1,4 +1,4 @@
-"""SQLite persistence, OTP hashing/rate-limiting, SMTP/console delivery, and signed cookies."""
+"""SQLite persistence, bcrypt password hashing, rate limiting, demo seeding, and signed cookies."""
 
 from __future__ import annotations
 
@@ -8,43 +8,75 @@ import hmac
 import json
 import logging
 import os
-import secrets
-import smtplib
 import sqlite3
 import uuid
 from datetime import datetime, timedelta, timezone
-from email.message import EmailMessage
 from typing import Optional
 
-from app.schemas.auth import UserResponse
-from app.services.history_store import get_db_path
+import bcrypt
+
+from app.schemas.auth import DemoInfoResponse, UserResponse
+from app.schemas.history import HistoryCreateRequest
+from app.services.analysis_pipeline import verify_and_normalize_analysis
+from app.services.fallback_analyzer import analyze_with_fallback
+from app.services.history_store import create_analysis, get_db_path, init_history_db
 
 logger = logging.getLogger(__name__)
 
 SESSION_COOKIE_NAME = "briefready_session"
 SESSION_DURATION_SECONDS = 7 * 24 * 60 * 60  # 7 days
-OTP_EXPIRY_MINUTES = 10
-OTP_RATE_LIMIT_WINDOW_MINUTES = 10
-OTP_MAX_REQUESTS_PER_WINDOW = 3
-OTP_MAX_VERIFY_ATTEMPTS = 5
+RATE_LIMIT_WINDOW_MINUTES = 10
+MAX_FAILED_ATTEMPTS_PER_EMAIL = 5
+MAX_FAILED_ATTEMPTS_PER_IP = 20
+BCRYPT_ROUNDS = 12
 
-_EPHEMERAL_FALLBACK_SECRET = secrets.token_urlsafe(32)
-_WARNED_MISSING_SECRET = False
+# Precomputed dummy bcrypt hash for constant-time work when an email does not exist
+_DUMMY_BCRYPT_HASH: bytes = bcrypt.hashpw(
+    b"briefready-dummy-timing-guard", bcrypt.gensalt(rounds=BCRYPT_ROUNDS)
+)
+
+DEMO_SAMPLE_REQUESTS: list[tuple[str, str]] = [
+    (
+        "4-Page React Portfolio Website",
+        "Please build a 4-page portfolio website (Home, About, Projects, Contact) in React. "
+        "I'll send the content and photos by 5 January, and the site must go live by 20 January. "
+        "Contact form should email me at the address I give you.",
+    ),
+    (
+        "Small Yoga Studio Website",
+        "Hi, we run a small yoga studio and need a new website. It should look modern, clean "
+        "and professional. Please get it done ASAP, we're in a rush.",
+    ),
+    (
+        "Bakery Website (Contradictory Launch Dates)",
+        "I need a modern website for my bakery. It should look beautiful and be simple to use. "
+        "Add a simple login system. The website should be ready ASAP. We want to launch next week. "
+        "Actually, our launch date is June 15. Customers should be able to see our bakery products. "
+        "Make sure everything works perfectly.",
+    ),
+]
+
+
+class EmailAlreadyExistsError(Exception):
+    """Raised on registration when an account with the email already exists."""
+
+
+class InvalidCredentialsError(Exception):
+    """Raised on login when email or password is wrong."""
+
+
+class RateLimitExceededError(Exception):
+    """Raised when login attempts exceed per-email (5/10m) or per-IP (20/10m) caps."""
 
 
 def get_session_secret() -> str:
-    """Read SESSION_SECRET from environment variables."""
-    global _WARNED_MISSING_SECRET
+    """Read SESSION_SECRET from the environment with NO fallback value."""
     secret = os.getenv("SESSION_SECRET", "").strip()
-    if secret:
-        return secret
-    if not _WARNED_MISSING_SECRET:
-        logger.warning(
-            "SESSION_SECRET is not set; using an ephemeral process secret. "
-            "Set SESSION_SECRET in backend/.env for persistent sessions."
+    if not secret:
+        raise RuntimeError(
+            "SESSION_SECRET environment variable must be set (no fallback value allowed)."
         )
-        _WARNED_MISSING_SECRET = True
-    return _EPHEMERAL_FALLBACK_SECRET
+    return secret
 
 
 def _utc_now() -> datetime:
@@ -56,210 +88,161 @@ def _connect() -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db_path), timeout=10.0)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
 
 def init_auth_db() -> None:
-    """Create users and login_codes tables if they do not exist."""
+    """Create users and login_attempts tables and migrate password_hash non-destructively."""
     with _connect() as conn:
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS users (
                 id TEXT PRIMARY KEY,
                 email TEXT NOT NULL UNIQUE,
+                password_hash TEXT,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+
+        # Non-breaking migration for existing users tables created before password_hash existed
+        cols = {
+            row["name"] for row in conn.execute("PRAGMA table_info(users)").fetchall()
+        }
+        if "password_hash" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN password_hash TEXT")
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS login_attempts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                email TEXT NOT NULL,
+                ip_address TEXT NOT NULL,
                 created_at TEXT NOT NULL
             )
             """
         )
         conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS login_codes (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                email TEXT NOT NULL,
-                code_hash TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                expires_at TEXT NOT NULL,
-                attempts INTEGER NOT NULL DEFAULT 0,
-                used INTEGER NOT NULL DEFAULT 0
-            )
-            """
+            "CREATE INDEX IF NOT EXISTS idx_login_attempts_email_created ON login_attempts (email, created_at)"
         )
         conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_login_codes_email_created ON login_codes (email, created_at)"
+            "CREATE INDEX IF NOT EXISTS idx_login_attempts_ip_created ON login_attempts (ip_address, created_at)"
         )
         conn.commit()
 
 
-def hash_login_code(email: str, code: str) -> str:
-    """Compute keyed HMAC-SHA256 hash of a 6-digit login code (never store plaintext)."""
-    secret_bytes = get_session_secret().encode("utf-8")
-    msg = f"otp:{email.strip().lower()}:{code.strip()}".encode("utf-8")
-    return hmac.new(secret_bytes, msg, hashlib.sha256).hexdigest()
+def hash_password(password: str) -> str:
+    """Hash password with bcrypt using a unique per-user cryptographic salt."""
+    pw_bytes = password.encode("utf-8")
+    if len(pw_bytes) > 72:
+        raise ValueError("Password cannot exceed 72 bytes.")
+    return bcrypt.hashpw(pw_bytes, bcrypt.gensalt(rounds=BCRYPT_ROUNDS)).decode("utf-8")
 
 
-def generate_six_digit_code() -> str:
-    """Generate a cryptographically secure random 6-digit code using secrets."""
-    return f"{secrets.randbelow(1_000_000):06d}"
+def verify_password(password: str, stored_hash: Optional[str]) -> bool:
+    """Verify password against stored bcrypt hash using constant-time comparison."""
+    pw_bytes = password.encode("utf-8")
+    if len(pw_bytes) > 72 or not stored_hash:
+        bcrypt.checkpw(b"timing-guard", _DUMMY_BCRYPT_HASH)
+        return False
+    try:
+        return bcrypt.checkpw(pw_bytes, stored_hash.encode("utf-8"))
+    except ValueError:
+        bcrypt.checkpw(b"timing-guard", _DUMMY_BCRYPT_HASH)
+        return False
 
 
-class RateLimitExceededError(Exception):
-    """Raised when an email exceeds 3 OTP requests within 10 minutes."""
-
-
-class CodeVerificationError(Exception):
-    """Raised when a login code is missing, wrong, expired, used, or locked out."""
-
-
-def deliver_login_code(email: str, code: str) -> None:
-    """Send the 6-digit code via SMTP when configured, else print to server console."""
-    smtp_host = os.getenv("SMTP_HOST", "").strip()
-    if not smtp_host:
-        print(
-            f"[BriefReady Auth] One-time login code for {email}: {code} "
-            f"(valid for {OTP_EXPIRY_MINUTES} minutes)",
-            flush=True,
-        )
-        return
-
-    smtp_port = int(os.getenv("SMTP_PORT", "587"))
-    smtp_user = os.getenv("SMTP_USER", "").strip()
-    smtp_password = os.getenv("SMTP_PASSWORD", "").strip()
-    smtp_from = os.getenv("SMTP_FROM", smtp_user or "noreply@briefready.local").strip()
-
-    msg = EmailMessage()
-    msg["Subject"] = "Your BriefReady login code"
-    msg["From"] = smtp_from
-    msg["To"] = email
-    msg.set_content(
-        f"Your BriefReady one-time login code is: {code}\n\n"
-        f"This code expires in {OTP_EXPIRY_MINUTES} minutes. "
-        "If you did not request it, you can ignore this email."
-    )
-
-    if smtp_port == 465:
-        with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=10) as server:
-            if smtp_user and smtp_password:
-                server.login(smtp_user, smtp_password)
-            server.send_message(msg)
-    else:
-        with smtplib.SMTP(smtp_host, smtp_port, timeout=10) as server:
-            server.starttls()
-            if smtp_user and smtp_password:
-                server.login(smtp_user, smtp_password)
-            server.send_message(msg)
-
-
-def request_login_code(email: str) -> None:
-    """Enforce rate limit, store hashed 6-digit OTP (10m expiry), and deliver it."""
+def register_user(email: str, password: str) -> UserResponse:
+    """Create a new user with bcrypt password_hash; raise if email already exists."""
     init_auth_db()
     normalized_email = email.strip().lower()
-    now = _utc_now()
-    window_start = (now - timedelta(minutes=OTP_RATE_LIMIT_WINDOW_MINUTES)).isoformat()
+    pw_hash = hash_password(password)
+    user_id = str(uuid.uuid4())
+    now_iso = _utc_now().isoformat()
 
     with _connect() as conn:
-        row = conn.execute(
-            """
-            SELECT COUNT(*) AS cnt
-            FROM login_codes
-            WHERE email = ? AND created_at >= ?
-            """,
-            (normalized_email, window_start),
+        existing = conn.execute(
+            "SELECT id FROM users WHERE email = ?", (normalized_email,)
         ).fetchone()
-        recent_count = int(row["cnt"]) if row else 0
-        if recent_count >= OTP_MAX_REQUESTS_PER_WINDOW:
-            raise RateLimitExceededError(
-                "Too many login code requests. Please wait up to 10 minutes before requesting another code."
+        if existing is not None:
+            raise EmailAlreadyExistsError(
+                "An account with this email already exists. Log in instead."
             )
 
-        code = generate_six_digit_code()
-        code_hash = hash_login_code(normalized_email, code)
-        expires_at = (now + timedelta(minutes=OTP_EXPIRY_MINUTES)).isoformat()
-
         conn.execute(
-            """
-            INSERT INTO login_codes (email, code_hash, created_at, expires_at, attempts, used)
-            VALUES (?, ?, ?, ?, 0, 0)
-            """,
-            (normalized_email, code_hash, now.isoformat(), expires_at),
+            "INSERT INTO users (id, email, password_hash, created_at) VALUES (?, ?, ?, ?)",
+            (user_id, normalized_email, pw_hash, now_iso),
         )
         conn.commit()
 
-    deliver_login_code(normalized_email, code)
+    return UserResponse(id=user_id, email=normalized_email, created_at=now_iso)
 
 
-def verify_login_code(email: str, code: str) -> UserResponse:
-    """Verify hash, expiry, used flag, and attempt cap (max 5, then invalidate)."""
+def authenticate_user(email: str, password: str, *, client_ip: str = "unknown") -> UserResponse:
+    """Authenticate email + password with per-email (5/10m) and per-IP (20/10m) rate limits."""
     init_auth_db()
     normalized_email = email.strip().lower()
+    ip_addr = (client_ip or "unknown").strip()
     now = _utc_now()
+    window_start = (now - timedelta(minutes=RATE_LIMIT_WINDOW_MINUTES)).isoformat()
 
     with _connect() as conn:
-        row = conn.execute(
-            """
-            SELECT id, email, code_hash, expires_at, attempts, used
-            FROM login_codes
-            WHERE email = ? AND used = 0
-            ORDER BY id DESC
-            LIMIT 1
-            """,
-            (normalized_email,),
-        ).fetchone()
+        # Prune expired rate-limit records opportunistically
+        conn.execute("DELETE FROM login_attempts WHERE created_at < ?", (window_start,))
 
-        if row is None:
-            raise CodeVerificationError("Invalid or expired login code.")
-
-        code_id = row["id"]
-        expires_at = datetime.fromisoformat(row["expires_at"])
-        if expires_at.tzinfo is None:
-            expires_at = expires_at.replace(tzinfo=timezone.utc)
-
-        if now > expires_at:
-            conn.execute("UPDATE login_codes SET used = 1 WHERE id = ?", (code_id,))
-            conn.commit()
-            raise CodeVerificationError("Login code has expired. Please request a new code.")
-
-        attempts = int(row["attempts"])
-        if attempts >= OTP_MAX_VERIFY_ATTEMPTS:
-            conn.execute("UPDATE login_codes SET used = 1 WHERE id = ?", (code_id,))
-            conn.commit()
-            raise CodeVerificationError(
-                "Too many failed attempts. This code has been invalidated; please request a new code."
-            )
-
-        expected_hash = hash_login_code(normalized_email, code)
-        if not hmac.compare_digest(expected_hash, row["code_hash"]):
-            new_attempts = attempts + 1
-            invalidate = 1 if new_attempts >= OTP_MAX_VERIFY_ATTEMPTS else 0
+        email_failures = int(
             conn.execute(
-                "UPDATE login_codes SET attempts = ?, used = ? WHERE id = ?",
-                (new_attempts, invalidate, code_id),
-            )
+                "SELECT COUNT(*) AS cnt FROM login_attempts WHERE email = ? AND created_at >= ?",
+                (normalized_email, window_start),
+            ).fetchone()["cnt"]
+        )
+        if email_failures >= MAX_FAILED_ATTEMPTS_PER_EMAIL:
             conn.commit()
-            if invalidate:
-                raise CodeVerificationError(
-                    "Too many failed attempts. This code has been invalidated; please request a new code."
-                )
-            raise CodeVerificationError("Invalid login code.")
+            raise RateLimitExceededError(
+                "Too many failed login attempts for this email. Please wait 10 minutes and try again."
+            )
 
-        # Valid code -> mark used and create user if new
-        conn.execute("UPDATE login_codes SET used = 1 WHERE id = ?", (code_id,))
+        ip_failures = int(
+            conn.execute(
+                "SELECT COUNT(*) AS cnt FROM login_attempts WHERE ip_address = ? AND created_at >= ?",
+                (ip_addr, window_start),
+            ).fetchone()["cnt"]
+        )
+        if ip_failures >= MAX_FAILED_ATTEMPTS_PER_IP:
+            conn.commit()
+            raise RateLimitExceededError(
+                "Too many failed login attempts from this network. Please wait 10 minutes and try again."
+            )
 
         user_row = conn.execute(
-            "SELECT id, email, created_at FROM users WHERE email = ?",
+            "SELECT id, email, password_hash, created_at FROM users WHERE email = ?",
             (normalized_email,),
         ).fetchone()
 
-        if user_row is None:
-            user_id = str(uuid.uuid4())
-            created_at = now.isoformat()
+        stored_hash = user_row["password_hash"] if user_row is not None else None
+        is_valid = verify_password(password, stored_hash)
+
+        if not is_valid or user_row is None:
             conn.execute(
-                "INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)",
-                (user_id, normalized_email, created_at),
+                "INSERT INTO login_attempts (email, ip_address, created_at) VALUES (?, ?, ?)",
+                (normalized_email, ip_addr, now.isoformat()),
             )
             conn.commit()
-            return UserResponse(id=user_id, email=normalized_email, created_at=created_at)
+            if email_failures + 1 >= MAX_FAILED_ATTEMPTS_PER_EMAIL:
+                raise RateLimitExceededError(
+                    "Too many failed login attempts for this email. Please wait 10 minutes and try again."
+                )
+            if ip_failures + 1 >= MAX_FAILED_ATTEMPTS_PER_IP:
+                raise RateLimitExceededError(
+                    "Too many failed login attempts from this network. Please wait 10 minutes and try again."
+                )
+            raise InvalidCredentialsError("Wrong email or password.")
 
+        # Clear per-email failed attempt counter on successful login
+        conn.execute("DELETE FROM login_attempts WHERE email = ?", (normalized_email,))
         conn.commit()
+
         return UserResponse(
             id=user_row["id"],
             email=user_row["email"],
@@ -277,6 +260,100 @@ def get_user_by_id(user_id: str) -> Optional[UserResponse]:
     if row is None:
         return None
     return UserResponse(id=row["id"], email=row["email"], created_at=row["created_at"])
+
+
+def get_demo_info() -> DemoInfoResponse:
+    """Return examiner demo account credentials only when both DEMO_EMAIL & DEMO_PASSWORD are set."""
+    demo_email = os.getenv("DEMO_EMAIL", "").strip().lower()
+    demo_password = os.getenv("DEMO_PASSWORD", "").strip()
+    if not demo_email or not demo_password:
+        return DemoInfoResponse(enabled=False)
+    return DemoInfoResponse(enabled=True, email=demo_email, password=demo_password)
+
+
+def init_demo_account() -> None:
+    """If DEMO_EMAIL and DEMO_PASSWORD are set, create/sync the demo user, prune >24h items, and seed 3 samples."""
+    demo = get_demo_info()
+    if not demo.enabled or not demo.email or not demo.password:
+        return
+
+    if len(demo.password) < 8 or len(demo.password.encode("utf-8")) > 72:
+        logger.warning("DEMO_PASSWORD does not meet length rules (8 chars..72 bytes); skipping demo seed.")
+        return
+
+    init_auth_db()
+    init_history_db()
+
+    now = _utc_now()
+    cutoff_24h = (now - timedelta(hours=24)).isoformat()
+
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT id, password_hash FROM users WHERE email = ?", (demo.email,)
+        ).fetchone()
+        if row is None:
+            demo_user_id = str(uuid.uuid4())
+            conn.execute(
+                "INSERT INTO users (id, email, password_hash, created_at) VALUES (?, ?, ?, ?)",
+                (demo_user_id, demo.email, hash_password(demo.password), now.isoformat()),
+            )
+        else:
+            demo_user_id = row["id"]
+            if not verify_password(demo.password, row["password_hash"]):
+                conn.execute(
+                    "UPDATE users SET password_hash = ? WHERE id = ?",
+                    (hash_password(demo.password), demo_user_id),
+                )
+
+        # Prune any analyses in the demo account older than 24 hours
+        conn.execute(
+            "DELETE FROM analyses WHERE user_id = ? AND created_at < ?",
+            (demo_user_id, cutoff_24h),
+        )
+
+        existing_texts = {
+            r["original_text"]
+            for r in conn.execute(
+                "SELECT original_text FROM analyses WHERE user_id = ?", (demo_user_id,)
+            ).fetchall()
+        }
+        conn.commit()
+
+    # Seed the 3 sample analyses (portfolio, yoga studio, bakery contradiction) if missing
+    for title, text in DEMO_SAMPLE_REQUESTS:
+        if text in existing_texts:
+            continue
+        raw = analyze_with_fallback(text)
+        analyzed = verify_and_normalize_analysis(
+            text,
+            raw,
+            analysis_mode="fallback",
+            fallback_reason="Pre-seeded examiner demo analysis.",
+        )
+        result_dict = analyzed.model_dump()
+        confirmed_items = [
+            {**item, "approved": False, "source_type": "original"}
+            for item in result_dict["confirmed"]
+        ]
+        approvals_dict = {
+            "confirmed_items": confirmed_items,
+            "unclear_items": result_dict["unclear"],
+            "missing_items": result_dict["missing"],
+            "questions": result_dict["questions"],
+            "project_title": title,
+            "summary_notes": "",
+            "deliverables": [],
+        }
+        create_analysis(
+            HistoryCreateRequest(
+                original_text=text,
+                title=title,
+                result_json=result_dict,
+                approvals_json=approvals_dict,
+                status="in_review",
+            ),
+            user_id=demo_user_id,
+        )
 
 
 def _b64url_encode(raw: bytes) -> str:

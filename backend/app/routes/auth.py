@@ -1,24 +1,26 @@
-"""Email one-time-code authentication routes (/api/auth/*)."""
+"""Email + password authentication routes (/api/auth/*)."""
 
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
 
 from app.schemas.auth import (
+    DemoInfoResponse,
+    LoginPayload,
     LogoutResponse,
-    RequestCodePayload,
-    RequestCodeResponse,
+    RegisterPayload,
     UserResponse,
-    VerifyCodePayload,
 )
 from app.services.auth_store import (
     SESSION_COOKIE_NAME,
     SESSION_DURATION_SECONDS,
-    CodeVerificationError,
+    EmailAlreadyExistsError,
+    InvalidCredentialsError,
     RateLimitExceededError,
+    authenticate_user,
     create_session_token,
-    request_login_code,
-    verify_login_code,
+    get_demo_info,
+    register_user,
     verify_session_token,
 )
 
@@ -30,45 +32,16 @@ def _is_localhost_request(request: Request) -> bool:
     return host in ("localhost", "127.0.0.1", "::1", "testserver")
 
 
-@router.post(
-    "/request-code",
-    response_model=RequestCodeResponse,
-    status_code=status.HTTP_200_OK,
-)
-def post_request_code(payload: RequestCodePayload) -> RequestCodeResponse:
-    """Generate and deliver a 6-digit login code without revealing whether the email exists."""
-    try:
-        request_login_code(payload.email)
-    except RateLimitExceededError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=str(exc),
-        ) from exc
-
-    return RequestCodeResponse(
-        message="If this email is valid, a 6-digit login code has been sent."
-    )
+def _extract_client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "").strip()
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    if request.client and request.client.host:
+        return request.client.host
+    return "unknown"
 
 
-@router.post(
-    "/verify",
-    response_model=UserResponse,
-    status_code=status.HTTP_200_OK,
-)
-def post_verify_code(
-    payload: VerifyCodePayload,
-    request: Request,
-    response: Response,
-) -> UserResponse:
-    """Verify OTP code, create user if new, and set a 7-day signed HttpOnly session cookie."""
-    try:
-        user = verify_login_code(payload.email, payload.code)
-    except CodeVerificationError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=str(exc),
-        ) from exc
-
+def _set_session_cookie(response: Response, request: Request, user: UserResponse) -> None:
     token = create_session_token(user)
     response.set_cookie(
         key=SESSION_COOKIE_NAME,
@@ -79,7 +52,6 @@ def post_verify_code(
         secure=not _is_localhost_request(request),
         path="/",
     )
-    return user
 
 
 def require_current_user(request: Request) -> UserResponse:
@@ -91,6 +63,68 @@ def require_current_user(request: Request) -> UserResponse:
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Not authenticated.",
         )
+    return user
+
+
+@router.get(
+    "/demo-info",
+    response_model=DemoInfoResponse,
+    status_code=status.HTTP_200_OK,
+)
+def get_demo_account_info() -> DemoInfoResponse:
+    """Return examiner demo credentials if DEMO_EMAIL and DEMO_PASSWORD are configured."""
+    return get_demo_info()
+
+
+@router.post(
+    "/register",
+    response_model=UserResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def post_register(
+    payload: RegisterPayload,
+    request: Request,
+    response: Response,
+) -> UserResponse:
+    """Create a new email+password account, set the signed session cookie, and return the user."""
+    try:
+        user = register_user(payload.email, payload.password)
+    except EmailAlreadyExistsError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+
+    _set_session_cookie(response, request, user)
+    return user
+
+
+@router.post(
+    "/login",
+    response_model=UserResponse,
+    status_code=status.HTTP_200_OK,
+)
+def post_login(
+    payload: LoginPayload,
+    request: Request,
+    response: Response,
+) -> UserResponse:
+    """Authenticate email+password with rate limiting and set the signed session cookie."""
+    client_ip = _extract_client_ip(request)
+    try:
+        user = authenticate_user(payload.email, payload.password, client_ip=client_ip)
+    except RateLimitExceededError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(exc),
+        ) from exc
+    except InvalidCredentialsError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=str(exc),
+        ) from exc
+
+    _set_session_cookie(response, request, user)
     return user
 
 

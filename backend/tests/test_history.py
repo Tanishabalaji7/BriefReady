@@ -31,14 +31,14 @@ def isolated_db(tmp_path, monkeypatch):
     yield db_file
 
 
-def _login_client(email: str, capsys) -> TestClient:
+def _login_client(email: str, password: str = "TestPass1234!") -> TestClient:
     c = TestClient(app)
-    r = c.post("/api/auth/request-code", json={"email": email})
-    assert r.status_code == 200
-    out = capsys.readouterr().out
-    code = _CODE_RE.findall(out)[-1]
-    v = c.post("/api/auth/verify", json={"email": email, "code": code})
-    assert v.status_code == 200
+    reg = c.post("/api/auth/register", json={"email": email, "password": password})
+    if reg.status_code == 409:
+        log = c.post("/api/auth/login", json={"email": email, "password": password})
+        assert log.status_code == 200
+    else:
+        assert reg.status_code == 201
     return c
 
 
@@ -130,7 +130,7 @@ def test_history_requires_authentication_for_all_endpoints():
     assert anon.delete("/api/history").status_code == 401
 
 
-def test_non_breaking_migration_hides_legacy_null_user_rows(isolated_db, capsys):
+def test_non_breaking_migration_hides_legacy_null_user_rows(isolated_db):
     # Create a legacy analyses table WITHOUT user_id and insert a pre-existing row
     with sqlite3.connect(str(isolated_db)) as conn:
         conn.execute(
@@ -163,14 +163,14 @@ def test_non_breaking_migration_hides_legacy_null_user_rows(isolated_db, capsys)
     assert row == ("legacy-row-1", None)
 
     # Logged-in user must never see legacy NULL user_id rows
-    client_a = _login_client("a@test.com", capsys)
+    client_a = _login_client("a@test.com")
     assert client_a.get("/api/history").json() == []
     assert client_a.get("/api/history/legacy-row-1").status_code == 404
 
 
-def test_per_user_history_isolation_logout_relogin_search_duplicate_pdf_delete_clear(capsys):
+def test_per_user_history_isolation_logout_relogin_search_duplicate_pdf_delete_clear():
     # 1. a@test.com saves portfolio analysis and approves 1 item
-    client_a = _login_client("a@test.com", capsys)
+    client_a = _login_client("a@test.com")
     result_json = _sample_result_json()
 
     create_resp = client_a.post(
@@ -223,7 +223,7 @@ def test_per_user_history_isolation_logout_relogin_search_duplicate_pdf_delete_c
     assert client_a.post("/api/auth/logout").status_code == 200
     assert client_a.get("/api/history").status_code == 401
 
-    client_a2 = _login_client("a@test.com", capsys)
+    client_a2 = _login_client("a@test.com")
     list_a = client_a2.get("/api/history").json()
     assert len(list_a) == 1
     assert list_a[0]["id"] == record_id
@@ -232,7 +232,7 @@ def test_per_user_history_isolation_logout_relogin_search_duplicate_pdf_delete_c
     assert reloaded["approvals_json"]["confirmed_items"][0]["approved"] is True
 
     # 2. b@test.com sees NONE of a's items and gets 404 on a's record id across all endpoints
-    client_b = _login_client("b@test.com", capsys)
+    client_b = _login_client("b@test.com")
     assert client_b.get("/api/history").json() == []
     assert client_b.get(f"/api/history/{record_id}").status_code == 404
     assert (

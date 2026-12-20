@@ -43,17 +43,54 @@ export async function getCurrentUser() {
   return response.json();
 }
 
-export async function requestLoginCode(email) {
+export async function getDemoAccountInfo() {
+  try {
+    const response = await fetch(buildUrl('/api/auth/demo-info'), {
+      method: 'GET',
+      credentials: 'include',
+      headers: { Accept: 'application/json' },
+    });
+    if (!response.ok) return { enabled: false };
+    return response.json();
+  } catch {
+    return { enabled: false };
+  }
+}
+
+export async function registerAccount(email, password) {
   let response;
   try {
-    response = await fetch(buildUrl('/api/auth/request-code'), {
+    response = await fetch(buildUrl('/api/auth/register'), {
       method: 'POST',
       credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
       },
-      body: JSON.stringify({ email }),
+      body: JSON.stringify({ email, password }),
+    });
+  } catch {
+    throw new Error('Unable to reach the server. Please check your connection and try again.');
+  }
+
+  if (!response.ok) {
+    const msg = await parseErrorMessage(response, 'Unable to create account.');
+    throw new Error(msg);
+  }
+  return response.json();
+}
+
+export async function loginWithPassword(email, password) {
+  let response;
+  try {
+    response = await fetch(buildUrl('/api/auth/login'), {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ email, password }),
     });
   } catch {
     throw new Error('Unable to reach the server. Please check your connection and try again.');
@@ -63,32 +100,9 @@ export async function requestLoginCode(email) {
     const msg = await parseErrorMessage(
       response,
       response.status === 429
-        ? 'Too many code requests. Please wait 10 minutes before trying again.'
-        : 'Unable to send login code.'
+        ? 'Too many failed login attempts. Please wait 10 minutes and try again.'
+        : 'Wrong email or password.'
     );
-    throw new Error(msg);
-  }
-  return response.json();
-}
-
-export async function verifyLoginCode(email, code) {
-  let response;
-  try {
-    response = await fetch(buildUrl('/api/auth/verify'), {
-      method: 'POST',
-      credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-      body: JSON.stringify({ email, code }),
-    });
-  } catch {
-    throw new Error('Unable to reach the server. Please check your connection and try again.');
-  }
-
-  if (!response.ok) {
-    const msg = await parseErrorMessage(response, 'Invalid or expired login code.');
     throw new Error(msg);
   }
   return response.json();

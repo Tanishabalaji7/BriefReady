@@ -1,219 +1,281 @@
 import React, { useEffect, useState } from 'react';
-import { AlertCircle, ArrowLeft, KeyRound, Loader2, Mail, ShieldCheck } from 'lucide-react';
-import { requestLoginCode, verifyLoginCode } from '../services/api';
+import {
+  AlertCircle,
+  Eye,
+  EyeOff,
+  Loader2,
+  Lock,
+  Mail,
+  ShieldCheck,
+} from 'lucide-react';
+import {
+  getDemoAccountInfo,
+  loginWithPassword,
+  registerAccount,
+} from '../services/api';
 
-const RESEND_COOLDOWN_SECONDS = 30;
+function utf8ByteLength(str) {
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(str).length;
+  }
+  return str.length;
+}
 
 export function LoginScreen({ onAuthenticated, onContinueWithoutSaving }) {
-  const [step, setStep] = useState('email'); // 'email' | 'code'
+  const [mode, setMode] = useState('login'); // 'login' | 'register'
   const [email, setEmail] = useState('');
-  const [code, setCode] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState('');
-  const [infoMessage, setInfoMessage] = useState('');
-  const [resendCooldown, setResendCooldown] = useState(0);
+  const [demoInfo, setDemoInfo] = useState(null);
 
   useEffect(() => {
-    if (resendCooldown <= 0) return;
-    const timer = setInterval(() => {
-      setResendCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [resendCooldown]);
+    let cancelled = false;
+    getDemoAccountInfo().then((info) => {
+      if (!cancelled && info?.enabled && info.email && info.password) {
+        setDemoInfo(info);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
-  const handleSendCode = async (e) => {
-    if (e) e.preventDefault();
-    const cleaned = email.trim().toLowerCase();
-    if (!cleaned || !cleaned.includes('@')) {
+  const handleSwitchMode = (nextMode) => {
+    setMode(nextMode);
+    setError('');
+    setConfirmPassword('');
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    const cleanedEmail = email.trim().toLowerCase();
+    if (!cleanedEmail || !cleanedEmail.includes('@')) {
       setError('Please enter a valid email address.');
       return;
     }
 
-    setError('');
-    setInfoMessage('');
-    setIsSubmitting(true);
-    try {
-      const res = await requestLoginCode(cleaned);
-      setEmail(cleaned);
-      setStep('code');
-      setCode('');
-      setResendCooldown(RESEND_COOLDOWN_SECONDS);
-      setInfoMessage(
-        res?.message || 'If this email is valid, a 6-digit login code has been sent.'
-      );
-    } catch (err) {
-      setError(err?.message || 'Unable to send login code.');
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  const handleVerifyCode = async (e) => {
-    e.preventDefault();
-    const digits = code.replace(/\D/g, '').slice(0, 6);
-    if (digits.length !== 6) {
-      setError('Please enter the 6-digit login code.');
-      return;
+    if (mode === 'register') {
+      if (password.length < 8) {
+        setError('Password must be at least 8 characters long.');
+        return;
+      }
+      if (utf8ByteLength(password) > 72) {
+        setError('Password cannot exceed 72 bytes.');
+        return;
+      }
+      if (password !== confirmPassword) {
+        setError('Passwords do not match.');
+        return;
+      }
+    } else {
+      if (!password) {
+        setError('Please enter your password.');
+        return;
+      }
+      if (utf8ByteLength(password) > 72) {
+        setError('Password cannot exceed 72 bytes.');
+        return;
+      }
     }
 
     setError('');
     setIsSubmitting(true);
     try {
-      const user = await verifyLoginCode(email, digits);
+      const user =
+        mode === 'register'
+          ? await registerAccount(cleanedEmail, password)
+          : await loginWithPassword(cleanedEmail, password);
       onAuthenticated(user);
     } catch (err) {
-      setError(err?.message || 'Invalid or expired login code.');
+      setError(
+        err?.message ||
+          (mode === 'register' ? 'Unable to create account.' : 'Wrong email or password.')
+      );
     } finally {
       setIsSubmitting(false);
     }
-  };
-
-  const handleUseDifferentEmail = () => {
-    setStep('email');
-    setCode('');
-    setError('');
-    setInfoMessage('');
-    setResendCooldown(0);
   };
 
   return (
-    <section className="login-stage" aria-label="Sign in to BriefReady" data-testid="login-screen">
+    <section
+      className="login-stage"
+      aria-label="Sign in to BriefReady"
+      data-testid="login-screen"
+    >
       <div className="login-card">
         <div className="login-header">
           <div className="hero-eyebrow">
             <ShieldCheck size={14} aria-hidden="true" />
-            Passwordless Sign-In
+            BriefReady Account
           </div>
-          <h2 className="login-title">Sign in to BriefReady</h2>
+          <h2 className="login-title">
+            {mode === 'login' ? 'Log in to BriefReady' : 'Create your account'}
+          </h2>
           <p className="login-subtitle">
-            Save your client requirement analyses, approvals, and briefs privately to your account.
+            Save your client requirement analyses, approvals, and briefs privately to your
+            account.
           </p>
         </div>
 
-        {step === 'email' ? (
-          <form onSubmit={handleSendCode} className="login-form" noValidate>
-            <div className="field-group">
-              <label htmlFor="login-email-input">Email address</label>
-              <div className="login-input-wrap">
-                <Mail size={16} className="login-input-icon" aria-hidden="true" />
-                <input
-                  id="login-email-input"
-                  type="email"
-                  autoComplete="email"
-                  className="text-input login-input"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@studio.com"
-                  disabled={isSubmitting}
-                  data-testid="login-email-input"
-                />
-              </div>
-            </div>
+        {/* Two Tabs: Log in | Create account */}
+        <div className="auth-tablist" role="tablist" aria-label="Authentication mode">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'login'}
+            className={`auth-tab ${mode === 'login' ? 'is-active' : ''}`}
+            onClick={() => handleSwitchMode('login')}
+            data-testid="tab-login"
+          >
+            Log in
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'register'}
+            className={`auth-tab ${mode === 'register' ? 'is-active' : ''}`}
+            onClick={() => handleSwitchMode('register')}
+            data-testid="tab-register"
+          >
+            Create account
+          </button>
+        </div>
 
-            {error && (
-              <div className="alert-banner" role="alert" style={{ marginTop: 0 }} data-testid="login-error">
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
-                  <AlertCircle size={15} aria-hidden="true" />
-                  {error}
-                </span>
-              </div>
-            )}
-
-            <button
-              type="submit"
-              className="btn btn-primary login-submit-btn"
-              disabled={isSubmitting}
-              data-testid="send-code-btn"
-            >
-              {isSubmitting ? (
-                <>
-                  <Loader2 size={15} className="spin" aria-hidden="true" />
-                  Sending code...
-                </>
-              ) : (
-                'Send code'
-              )}
-            </button>
-          </form>
-        ) : (
-          <form onSubmit={handleVerifyCode} className="login-form" noValidate>
-            {infoMessage && (
-              <div className="login-info-box" role="status" data-testid="login-info">
-                <strong>Code sent to {email}</strong>
-                <span>{infoMessage}</span>
-              </div>
-            )}
-
-            <div className="field-group">
-              <label htmlFor="login-code-input">6-digit login code</label>
-              <div className="login-input-wrap">
-                <KeyRound size={16} className="login-input-icon" aria-hidden="true" />
-                <input
-                  id="login-code-input"
-                  type="text"
-                  inputMode="numeric"
-                  pattern="[0-9]*"
-                  autoComplete="one-time-code"
-                  maxLength={6}
-                  className="text-input login-input login-code-input"
-                  value={code}
-                  onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                  placeholder="000000"
-                  disabled={isSubmitting}
-                  data-testid="login-code-input"
-                />
-              </div>
-            </div>
-
-            {error && (
-              <div className="alert-banner" role="alert" style={{ marginTop: 0 }} data-testid="login-error">
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
-                  <AlertCircle size={15} aria-hidden="true" />
-                  {error}
-                </span>
-              </div>
-            )}
-
-            <button
-              type="submit"
-              className="btn btn-primary login-submit-btn"
-              disabled={isSubmitting}
-              data-testid="verify-code-btn"
-            >
-              {isSubmitting ? (
-                <>
-                  <Loader2 size={15} className="spin" aria-hidden="true" />
-                  Verifying...
-                </>
-              ) : (
-                'Verify'
-              )}
-            </button>
-
-            <div className="login-secondary-actions">
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={handleSendCode}
-                disabled={isSubmitting || resendCooldown > 0}
-                data-testid="resend-code-btn"
-              >
-                {resendCooldown > 0 ? `Resend code (${resendCooldown}s)` : 'Resend code'}
-              </button>
-
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={handleUseDifferentEmail}
-                disabled={isSubmitting}
-                data-testid="different-email-btn"
-              >
-                <ArrowLeft size={14} aria-hidden="true" />
-                Use a different email
-              </button>
-            </div>
-          </form>
+        {demoInfo?.enabled && (
+          <div className="demo-info-banner" role="note" data-testid="demo-info-banner">
+            Examiner access: <strong>{demoInfo.email}</strong> /{' '}
+            <strong>{demoInfo.password}</strong>. Shared demo account: do not enter
+            confidential information.
+          </div>
         )}
+
+        <form onSubmit={handleSubmit} className="login-form" noValidate>
+          <div className="field-group">
+            <label htmlFor="login-email-input">Email</label>
+            <div className="login-input-wrap">
+              <Mail size={16} className="login-input-icon" aria-hidden="true" />
+              <input
+                id="login-email-input"
+                type="email"
+                autoComplete="email"
+                className="text-input login-input"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@studio.com"
+                disabled={isSubmitting}
+                data-testid="login-email-input"
+              />
+            </div>
+          </div>
+
+          <div className="field-group">
+            <label htmlFor="login-password-input">Password</label>
+            <div className="login-input-wrap">
+              <Lock size={16} className="login-input-icon" aria-hidden="true" />
+              <input
+                id="login-password-input"
+                type={showPassword ? 'text' : 'password'}
+                autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                className="text-input login-input login-password-input"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder={
+                  mode === 'register' ? 'At least 8 characters' : 'Enter your password'
+                }
+                disabled={isSubmitting}
+                data-testid="login-password-input"
+              />
+              <button
+                type="button"
+                className="password-visibility-btn"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                data-testid="toggle-password-visibility"
+              >
+                {showPassword ? (
+                  <EyeOff size={16} aria-hidden="true" />
+                ) : (
+                  <Eye size={16} aria-hidden="true" />
+                )}
+              </button>
+            </div>
+          </div>
+
+          {mode === 'register' && (
+            <div className="field-group">
+              <label htmlFor="login-confirm-password-input">Confirm password</label>
+              <div className="login-input-wrap">
+                <Lock size={16} className="login-input-icon" aria-hidden="true" />
+                <input
+                  id="login-confirm-password-input"
+                  type={showConfirmPassword ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  className="text-input login-input login-password-input"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Re-enter your password"
+                  disabled={isSubmitting}
+                  data-testid="login-confirm-password-input"
+                />
+                <button
+                  type="button"
+                  className="password-visibility-btn"
+                  onClick={() => setShowConfirmPassword((prev) => !prev)}
+                  aria-label={
+                    showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'
+                  }
+                >
+                  {showConfirmPassword ? (
+                    <EyeOff size={16} aria-hidden="true" />
+                  ) : (
+                    <Eye size={16} aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {error && (
+            <div
+              className="alert-banner"
+              role="alert"
+              style={{ marginTop: 0 }}
+              data-testid="login-error"
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
+                <AlertCircle size={15} aria-hidden="true" />
+                {error}
+              </span>
+            </div>
+          )}
+
+          <button
+            type="submit"
+            className="btn btn-primary login-submit-btn"
+            disabled={isSubmitting}
+            data-testid="auth-submit-btn"
+          >
+            {isSubmitting ? (
+              <>
+                <Loader2 size={15} className="spin" aria-hidden="true" />
+                {mode === 'login' ? 'Logging in...' : 'Creating account...'}
+              </>
+            ) : mode === 'login' ? (
+              'Log in'
+            ) : (
+              'Create account'
+            )}
+          </button>
+
+          <p className="login-demo-note" data-testid="no-password-reset-note">
+            There is no password reset in this demo. If you forget it, create a new account
+            with another email.
+          </p>
+        </form>
 
         <div className="login-divider">
           <span>or</span>

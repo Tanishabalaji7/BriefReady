@@ -1336,10 +1336,76 @@ textarea:focus-visible,
   padding-left: 2.3rem;
 }
 
-.login-code-input {
-  letter-spacing: 0.32em;
-  font-size: 1.15rem;
+.login-password-input {
+  padding-right: 2.45rem;
+}
+
+.password-visibility-btn {
+  position: absolute;
+  right: 0.45rem;
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  padding: 0.3rem;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.password-visibility-btn:hover {
+  color: var(--text-heading);
+  background: var(--bg-surface-subtle);
+}
+
+.auth-tablist {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.45rem;
+  padding: 0.3rem;
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+}
+
+.auth-tab {
+  appearance: none;
+  border: 1.5px solid transparent;
+  border-radius: 5px;
+  padding: 0.5rem 0.75rem;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-heading);
+  font-size: 0.88rem;
   font-weight: 700;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.auth-tab.is-active {
+  background: var(--accent-primary);
+  color: var(--accent-on-primary);
+  border-color: var(--border-brand);
+}
+
+.demo-info-banner {
+  padding: 0.68rem 0.85rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1.5px solid var(--border-brand);
+  font-size: 0.81rem;
+  line-height: 1.45;
+  color: var(--text-primary);
+}
+
+.login-demo-note {
+  margin: 0.1rem 0 0;
+  font-size: 0.78rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+  text-align: center;
 }
 
 .login-submit-btn {

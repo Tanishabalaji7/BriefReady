@@ -1,13 +1,17 @@
-"""Strict Pydantic schemas for email one-time-code authentication."""
+"""Strict Pydantic schemas for email + password authentication."""
 
 from __future__ import annotations
 
 import re
+from typing import Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 _EMAIL_RE = re.compile(
     r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$"
 )
+
+PASSWORD_MIN_CHARS = 8
+PASSWORD_MAX_BYTES = 72
 
 
 def _normalize_and_validate_email(value: str) -> str:
@@ -17,35 +21,48 @@ def _normalize_and_validate_email(value: str) -> str:
     return cleaned
 
 
-class RequestCodePayload(BaseModel):
+def _validate_password_bounds(value: str) -> str:
+    if len(value) < PASSWORD_MIN_CHARS:
+        raise ValueError("Password must be at least 8 characters long.")
+    if len(value.encode("utf-8")) > PASSWORD_MAX_BYTES:
+        raise ValueError("Password cannot exceed 72 bytes.")
+    return value
+
+
+class RegisterPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     email: str = Field(..., min_length=3, max_length=254)
+    password: str = Field(...)
 
     @field_validator("email")
     @classmethod
     def validate_email(cls, value: str) -> str:
         return _normalize_and_validate_email(value)
 
+    @field_validator("password")
+    @classmethod
+    def validate_password(cls, value: str) -> str:
+        return _validate_password_bounds(value)
 
-class VerifyCodePayload(BaseModel):
+
+class LoginPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     email: str = Field(..., min_length=3, max_length=254)
-    code: str = Field(..., min_length=6, max_length=6)
+    password: str = Field(..., min_length=1)
 
     @field_validator("email")
     @classmethod
     def validate_email(cls, value: str) -> str:
         return _normalize_and_validate_email(value)
 
-    @field_validator("code")
+    @field_validator("password")
     @classmethod
-    def validate_code(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not cleaned.isdigit() or len(cleaned) != 6:
-            raise ValueError("Login code must be a 6-digit number.")
-        return cleaned
+    def validate_password_max_bytes(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > PASSWORD_MAX_BYTES:
+            raise ValueError("Password cannot exceed 72 bytes.")
+        return value
 
 
 class UserResponse(BaseModel):
@@ -56,13 +73,15 @@ class UserResponse(BaseModel):
     created_at: str
 
 
-class RequestCodeResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    message: str
-
-
 class LogoutResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     logged_out: bool = True
+
+
+class DemoInfoResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    email: Optional[str] = None
+    password: Optional[str] = None

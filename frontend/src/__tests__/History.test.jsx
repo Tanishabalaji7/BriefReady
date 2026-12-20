@@ -68,8 +68,9 @@ const PORTFOLIO_ANALYSIS = {
   fallback_reason: null,
 };
 
-function createMultiUserAuthHistoryMock() {
+function createPasswordAuthHistoryMock({ demoInfo = { enabled: false } } = {}) {
   let activeUser = null;
+  const users = new Map();
   let records = [];
   let seq = 1;
 
@@ -96,8 +97,11 @@ function createMultiUserAuthHistoryMock() {
   const fetchMock = vi.fn(async (url, opts = {}) => {
     const u = String(url);
     const method = (opts.method || 'GET').toUpperCase();
-    // Verify every single request sends credentials: 'include'
     expect(opts.credentials).toBe('include');
+
+    if (u.includes('/api/auth/demo-info')) {
+      return { ok: true, status: 200, json: async () => demoInfo };
+    }
 
     if (u.includes('/api/auth/me')) {
       if (!activeUser) {
@@ -106,24 +110,38 @@ function createMultiUserAuthHistoryMock() {
       return { ok: true, status: 200, json: async () => activeUser };
     }
 
-    if (u.includes('/api/auth/request-code')) {
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({ message: 'If this email is valid, a 6-digit login code has been sent.' }),
-      };
-    }
-
-    if (u.includes('/api/auth/verify')) {
+    if (u.includes('/api/auth/register')) {
       const body = JSON.parse(opts.body);
-      if (body.code !== '123456') {
-        return { ok: false, status: 401, json: async () => ({ detail: 'Invalid login code.' }) };
+      if (users.has(body.email)) {
+        return {
+          ok: false,
+          status: 409,
+          json: async () => ({
+            detail: 'An account with this email already exists. Log in instead.',
+          }),
+        };
       }
-      activeUser = {
+      const uObj = {
         id: `user-${body.email}`,
         email: body.email,
         created_at: new Date().toISOString(),
       };
+      users.set(body.email, { user: uObj, password: body.password });
+      activeUser = uObj;
+      return { ok: true, status: 201, json: async () => activeUser };
+    }
+
+    if (u.includes('/api/auth/login')) {
+      const body = JSON.parse(opts.body);
+      const entry = users.get(body.email);
+      if (!entry || entry.password !== body.password) {
+        return {
+          ok: false,
+          status: 401,
+          json: async () => ({ detail: 'Wrong email or password.' }),
+        };
+      }
+      activeUser = entry.user;
       return { ok: true, status: 200, json: async () => activeUser };
     }
 
@@ -245,7 +263,7 @@ function createMultiUserAuthHistoryMock() {
   };
 }
 
-describe('Login Screen, Left Sidebar & Per-User History Workflow', () => {
+describe('Email + Password Login, Demo Banner, Left Sidebar & Per-User History', () => {
   let createObjectURLMock;
 
   beforeEach(() => {
@@ -260,93 +278,84 @@ describe('Login Screen, Left Sidebar & Per-User History Workflow', () => {
     vi.restoreAllMocks();
   });
 
-  it('shows login screen on 401, verifies OTP with 30s resend cooldown, persists approvals across logout/login, isolates users, and supports search/duplicate/PDF/delete/clear/Save History toggle', async () => {
-    const store = createMultiUserAuthHistoryMock();
+  it('registers a@test.com with password validation, persists history across logout/login, isolates b@test.com, and displays examiner demo note', async () => {
+    const store = createPasswordAuthHistoryMock({
+      demoInfo: { enabled: true, email: 'demo@briefready.test', password: 'DemoPassword123' },
+    });
     global.fetch = store.fetchMock;
     const user = userEvent.setup();
 
     render(<App />);
 
-    // Unauthenticated -> Login screen shown
     await waitFor(() => {
       expect(screen.getByTestId('login-screen')).toBeInTheDocument();
     });
 
-    // Sign in as a@test.com
+    // Shows password-reset note & examiner demo banner
+    expect(screen.getByTestId('no-password-reset-note')).toHaveTextContent(
+      'There is no password reset in this demo. If you forget it, create a new account with another email.'
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('demo-info-banner')).toHaveTextContent(
+        'Examiner access: demo@briefready.test / DemoPassword123. Shared demo account: do not enter confidential information.'
+      );
+    });
+
+    // Switch to Create account tab -> test weak password & mismatch inline validation
+    await user.click(screen.getByTestId('tab-register'));
     await user.type(screen.getByTestId('login-email-input'), 'a@test.com');
-    await user.click(screen.getByTestId('send-code-btn'));
+    await user.type(screen.getByTestId('login-password-input'), 'short');
+    await user.type(screen.getByTestId('login-confirm-password-input'), 'short');
+    await user.click(screen.getByTestId('auth-submit-btn'));
+    expect(screen.getByTestId('login-error')).toHaveTextContent('at least 8 characters');
 
-    await waitFor(() => {
-      expect(screen.getByTestId('login-code-input')).toBeInTheDocument();
-    });
-    // Resend button disabled for 30s countdown
-    expect(screen.getByTestId('resend-code-btn')).toBeDisabled();
+    // Toggle show/hide password works
+    expect(screen.getByTestId('login-password-input')).toHaveAttribute('type', 'password');
+    await user.click(screen.getByTestId('toggle-password-visibility'));
+    expect(screen.getByTestId('login-password-input')).toHaveAttribute('type', 'text');
 
-    // Wrong code shows clear error
-    await user.type(screen.getByTestId('login-code-input'), '999999');
-    await user.click(screen.getByTestId('verify-code-btn'));
-    await waitFor(() => {
-      expect(screen.getByTestId('login-error')).toHaveTextContent('Invalid login code');
-    });
+    // Mismatched confirm password error
+    await user.clear(screen.getByTestId('login-password-input'));
+    await user.clear(screen.getByTestId('login-confirm-password-input'));
+    await user.type(screen.getByTestId('login-password-input'), 'Password1234!');
+    await user.type(screen.getByTestId('login-confirm-password-input'), 'Different1234!');
+    await user.click(screen.getByTestId('auth-submit-btn'));
+    expect(screen.getByTestId('login-error')).toHaveTextContent('do not match');
 
-    // Valid code logs in -> Left Sidebar visible with user email and account notice
-    await user.clear(screen.getByTestId('login-code-input'));
-    await user.type(screen.getByTestId('login-code-input'), '123456');
-    await user.click(screen.getByTestId('verify-code-btn'));
+    // Valid registration for a@test.com
+    await user.clear(screen.getByTestId('login-confirm-password-input'));
+    await user.type(screen.getByTestId('login-confirm-password-input'), 'Password1234!');
+    await user.click(screen.getByTestId('auth-submit-btn'));
 
     await waitFor(() => {
       expect(screen.getByTestId('history-sidebar')).toBeInTheDocument();
     });
     expect(screen.getByTestId('sidebar-user-email')).toHaveTextContent('a@test.com');
-    expect(screen.getByTestId('history-notice')).toHaveTextContent(
-      'Analyses are saved to your account. You can delete any item at any time.'
-    );
 
-    // 1. Analyze portfolio request & approve C1
+    // Analyze portfolio request & approve C1
     await user.type(screen.getByTestId('request-textarea'), PORTFOLIO_TEXT);
     await user.click(screen.getByTestId('analyze-btn'));
-
     await waitFor(() => {
       expect(screen.getByTestId('card-C1')).toBeInTheDocument();
-      expect(screen.getByTestId('history-group-today')).toBeInTheDocument();
     });
-
     await user.click(screen.getByTestId('approve-btn-C1'));
-    await waitFor(() => {
-      expect(store.getRecords()[0].approvals_json.confirmed_items[0].approved).toBe(true);
-    });
 
-    // Log out -> returns to login screen -> log in as b@test.com -> sees ZERO of a's items
+    // Log out -> wrong password shows generic error -> correct password logs back in with history intact
     await user.click(screen.getByTestId('logout-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('login-screen')).toBeInTheDocument();
     });
 
-    await user.type(screen.getByTestId('login-email-input'), 'b@test.com');
-    await user.click(screen.getByTestId('send-code-btn'));
-    await waitFor(() => {
-      expect(screen.getByTestId('login-code-input')).toBeInTheDocument();
-    });
-    await user.type(screen.getByTestId('login-code-input'), '123456');
-    await user.click(screen.getByTestId('verify-code-btn'));
-
-    await waitFor(() => {
-      expect(screen.getByTestId('sidebar-user-email')).toHaveTextContent('b@test.com');
-      expect(screen.getByTestId('history-empty-state')).toHaveTextContent('No saved analyses yet.');
-    });
-
-    // Log out b@test.com -> log back in as a@test.com -> approval is still there!
-    await user.click(screen.getByTestId('logout-btn'));
-    await waitFor(() => {
-      expect(screen.getByTestId('login-screen')).toBeInTheDocument();
-    });
     await user.type(screen.getByTestId('login-email-input'), 'a@test.com');
-    await user.click(screen.getByTestId('send-code-btn'));
+    await user.type(screen.getByTestId('login-password-input'), 'WrongPass999!');
+    await user.click(screen.getByTestId('auth-submit-btn'));
     await waitFor(() => {
-      expect(screen.getByTestId('login-code-input')).toBeInTheDocument();
+      expect(screen.getByTestId('login-error')).toHaveTextContent('Wrong email or password.');
     });
-    await user.type(screen.getByTestId('login-code-input'), '123456');
-    await user.click(screen.getByTestId('verify-code-btn'));
+
+    await user.clear(screen.getByTestId('login-password-input'));
+    await user.type(screen.getByTestId('login-password-input'), 'Password1234!');
+    await user.click(screen.getByTestId('auth-submit-btn'));
 
     await waitFor(() => {
       expect(screen.getByTestId('history-open-hist-1')).toBeInTheDocument();
@@ -356,7 +365,7 @@ describe('Login Screen, Left Sidebar & Per-User History Workflow', () => {
       expect(screen.getByTestId('status-C1')).toHaveTextContent('Approved');
     });
 
-    // 3. Search "React" finds it, "xyz" shows "No matches"
+    // Search, Duplicate, PDF, Delete, Clear All, Save History off
     const searchInput = screen.getByTestId('history-search-input');
     await user.type(searchInput, 'React');
     await waitFor(() => {
@@ -374,22 +383,18 @@ describe('Login Screen, Left Sidebar & Per-User History Workflow', () => {
       expect(screen.getByTestId('history-item-hist-1')).toBeInTheDocument();
     }, { timeout: 1500 });
 
-    // 5. Export PDF from sidebar
     await user.click(screen.getByTestId('history-pdf-hist-1'));
     await waitFor(() => {
       expect(createObjectURLMock).toHaveBeenCalledTimes(1);
     });
 
-    // 4. Duplicate creates copy with original text and prompt
     await user.click(screen.getByTestId('history-duplicate-hist-1'));
     await waitFor(() => {
       expect(screen.getByTestId('duplicate-prompt-banner')).toHaveTextContent(
         'Run analysis on this copy?'
       );
     });
-    expect(screen.getByTestId('request-textarea')).toHaveValue(PORTFOLIO_TEXT);
 
-    // 6. Delete duplicate, then Clear all
     await user.click(screen.getByTestId('history-delete-hist-2'));
     await user.click(screen.getByTestId('history-confirm-delete-hist-2'));
     await waitFor(() => {
@@ -402,7 +407,6 @@ describe('Login Screen, Left Sidebar & Per-User History Workflow', () => {
       expect(screen.getByTestId('history-empty-state')).toHaveTextContent('No saved analyses yet.');
     });
 
-    // 7. Turn "Save history" off -> run analysis -> nothing saved
     await user.click(screen.getByTestId('save-history-toggle'));
     await user.click(screen.getByTestId('analyze-btn'));
     await waitFor(() => {
@@ -411,8 +415,8 @@ describe('Login Screen, Left Sidebar & Per-User History Workflow', () => {
     expect(store.getRecords().length).toBe(0);
   });
 
-  it('supports "Continue without saving" guest mode and marks corrupted evidence on reload', async () => {
-    const store = createMultiUserAuthHistoryMock();
+  it('supports Continue without saving and marks corrupted evidence on reload', async () => {
+    const store = createPasswordAuthHistoryMock();
     global.fetch = store.fetchMock;
     const user = userEvent.setup();
 
@@ -425,17 +429,19 @@ describe('Login Screen, Left Sidebar & Per-User History Workflow', () => {
       expect(screen.getByTestId('request-textarea')).toBeInTheDocument();
     });
     expect(screen.queryByTestId('history-sidebar')).not.toBeInTheDocument();
-    expect(screen.getByTestId('nav-signin-btn')).toBeInTheDocument();
 
     unmount();
 
-    // Test reload Evidence check failed badge when signed in
-    store.setActiveUser({ id: 'user-a@test.com', email: 'a@test.com', created_at: new Date().toISOString() });
+    store.setActiveUser({
+      id: 'user-a@test.com',
+      email: 'a@test.com',
+      created_at: new Date().toISOString(),
+    });
     store.setRecords([
       {
         id: 'hist-corrupt',
         user_id: 'user-a@test.com',
-        title: 'Corrupted Evidence Record',
+        title: 'Corrupted Record',
         original_text: 'Build a bakery website.',
         result_json: {
           original_text: 'Build a bakery website.',

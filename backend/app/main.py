@@ -17,7 +17,7 @@ from app.routes.auth import router as auth_router
 from app.routes.export import router as export_router
 from app.routes.health import router as health_router
 from app.routes.history import router as history_router
-from app.services.auth_store import init_auth_db
+from app.services.auth_store import init_auth_db, init_demo_account
 from app.services.history_store import init_history_db
 
 _DEFAULT_FRONTEND_DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
@@ -72,6 +72,7 @@ def create_app() -> FastAPI:
 
     init_history_db()
     init_auth_db()
+    init_demo_account()
     app.include_router(health_router)
     app.include_router(analyze_router)
     app.include_router(export_router)
