@@ -19,4 +19,6 @@ services:
         value: "50000"
       - key: LOG_LEVEL
         value: INFO
+      - key: SESSION_SECRET
+        generateValue: true
 
