@@ -37,11 +37,11 @@ textarea:focus-visible,
   flex-direction: column;
 }
 
-/* Top Navigation — Deep Burgundy Header */
+/* Top Navigation */
 .top-nav {
   background-color: var(--bg-nav);
   color: var(--text-nav);
-  border-bottom: 2px solid var(--border-brand);
+  border-bottom: 1px solid var(--border);
   position: sticky;
   top: 0;
   z-index: 40;
@@ -110,7 +110,7 @@ textarea:focus-visible,
   gap: 0.4rem;
   padding: 0.44rem 0.85rem;
   border-radius: var(--radius-sm);
-  border: 1.5px solid rgba(232, 213, 196, 0.48);
+  border: 1px solid var(--nav-btn-border);
   background: rgba(255, 248, 231, 0.08);
   color: var(--text-nav);
   font-size: 0.84rem;
@@ -121,7 +121,7 @@ textarea:focus-visible,
 
 .nav-btn:hover {
   background: rgba(255, 248, 231, 0.16);
-  border-color: var(--br-cosmic-latte);
+  border-color: var(--text-nav);
 }
 
 .nav-mode-pill {
@@ -129,15 +129,15 @@ textarea:focus-visible,
   font-weight: 700;
   padding: 0.28rem 0.65rem;
   border-radius: var(--radius-sm);
-  background: rgba(57, 239, 160, 0.14);
-  color: #cffce7;
-  border: 1.5px solid var(--neon-green);
+  background: var(--confirmed-bg);
+  color: var(--confirmed-fg);
+  border: 1px solid var(--confirmed-fg);
 }
 
 .nav-mode-pill.is-fallback {
-  background: rgba(255, 194, 71, 0.16);
-  color: #ffe8b0;
-  border: 1.5px solid var(--neon-amber);
+  background: var(--unclear-bg);
+  color: var(--unclear-fg);
+  border: 1px solid var(--unclear-fg);
 }
 
 /* Main container */
@@ -501,7 +501,7 @@ textarea:focus-visible,
 
 .panel-card {
   background: var(--bg-surface);
-  border: 1.5px solid var(--border-brand);
+  border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-sm);
   overflow: hidden;
@@ -509,7 +509,7 @@ textarea:focus-visible,
 
 .panel-header {
   padding: 0.9rem 1.1rem;
-  border-bottom: 1.5px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border);
   background: var(--bg-surface-panel);
   display: flex;
   align-items: center;
@@ -611,20 +611,20 @@ textarea:focus-visible,
 
 .evidence-highlight.kind-confirmed {
   background-color: var(--confirmed-highlight);
-  border-bottom-color: var(--confirmed-highlight-border);
-  color: var(--confirmed-text);
+  border-bottom: 2px solid var(--confirmed-highlight-border);
+  color: var(--text);
 }
 
 .evidence-highlight.kind-unclear {
   background-color: var(--unclear-highlight);
-  border-bottom-color: var(--unclear-highlight-border);
-  color: var(--unclear-text);
+  border-bottom: 2px solid var(--unclear-highlight-border);
+  color: var(--text);
 }
 
 .evidence-highlight.kind-contradiction {
   background-color: var(--contradiction-highlight);
-  border-bottom-color: var(--contradiction-highlight-border);
-  color: var(--contradiction-text);
+  border-bottom: 2px solid var(--contradiction-highlight-border);
+  color: var(--text);
 }
 
 .evidence-highlight.is-selected {
@@ -645,14 +645,13 @@ textarea:focus-visible,
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0.55rem;
   padding: 0.7rem 0.85rem;
-  border-bottom: 1.5px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border);
   background: var(--bg-surface-panel);
 }
 
 .category-tab {
   appearance: none;
-  border: 1.5px solid var(--border-subtle);
-  border-bottom: 3px solid transparent;
+  border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--bg-surface);
   padding: 0.68rem 0.85rem;
@@ -663,13 +662,13 @@ textarea:focus-visible,
   justify-content: center;
   gap: 0.18rem;
   text-align: left;
-  color: var(--text-secondary);
+  color: var(--text);
   transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 
 .category-tab:hover:not(.is-active) {
   border-color: var(--border-brand);
-  color: var(--text-primary);
+  color: var(--text);
 }
 
 .category-tab-main {
@@ -678,45 +677,51 @@ textarea:focus-visible,
   gap: 0.4rem;
   font-family: var(--font-heading);
   font-size: 0.92rem;
-  font-weight: 700;
+  font-weight: 500;
   white-space: nowrap;
+}
+
+.category-tab.is-active .category-tab-main {
+  font-weight: 700;
 }
 
 .category-tab-count {
   font-family: var(--font-mono);
   font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.category-tab.is-active .category-tab-count {
   font-weight: 700;
 }
 
 .category-tab-meta {
   font-size: 0.73rem;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--text-muted);
   white-space: nowrap;
 }
 
 .category-tab-meta.has-contradiction {
   color: var(--contradiction-text);
+  font-weight: 600;
 }
 
 .category-tab.tab-confirmed.is-active {
   background: var(--confirmed-bg);
-  border-color: var(--confirmed-border-strong);
-  border-bottom: 3.5px solid var(--confirmed-border);
+  border: 2px solid var(--confirmed-border);
   color: var(--confirmed-text);
 }
 
 .category-tab.tab-unclear.is-active {
   background: var(--unclear-bg);
-  border-color: var(--unclear-border-strong);
-  border-bottom: 3.5px solid var(--unclear-border);
+  border: 2px solid var(--unclear-border);
   color: var(--unclear-text);
 }
 
 .category-tab.tab-missing.is-active {
   background: var(--missing-bg);
-  border-color: var(--missing-border-strong);
-  border-bottom: 3.5px solid var(--missing-border);
+  border: 2px solid var(--missing-border);
   color: var(--missing-text);
 }
 
@@ -757,10 +762,10 @@ textarea:focus-visible,
   max-width: 48ch;
 }
 
-/* Analysis Item Cards — Near-White (#FFFDF9) with Clean 1px Borders */
+/* Analysis Item Cards — 1px Border & Category Left Accents */
 .item-card {
-  border: 1px solid var(--border-subtle);
-  border-left: 4px solid var(--border-strong);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--border);
   border-radius: var(--radius-md);
   padding: 1rem 1.15rem;
   background: var(--bg-surface);
@@ -772,12 +777,12 @@ textarea:focus-visible,
 }
 
 .item-card.card-confirmed {
-  border-color: rgba(30, 196, 124, 0.45);
+  border-color: var(--border);
   border-left-color: var(--confirmed-border);
 }
 
 .item-card.card-unclear {
-  border-color: rgba(217, 155, 24, 0.48);
+  border-color: var(--border);
   border-left-color: var(--unclear-border);
 }
 
@@ -788,7 +793,7 @@ textarea:focus-visible,
 }
 
 .item-card.card-missing {
-  border-color: rgba(100, 116, 139, 0.42);
+  border-color: var(--border);
   border-left-color: var(--missing-border);
 }
 
@@ -833,50 +838,50 @@ textarea:focus-visible,
   font-weight: 700;
   padding: 0.18rem 0.56rem;
   border-radius: var(--radius-sm);
-  border: 1.5px solid var(--border-strong);
+  border: 1px solid var(--border);
   line-height: 1.25;
 }
 
 .tag-badge.tag-approved {
   background: var(--confirmed-bg);
-  color: var(--confirmed-text);
-  border-color: var(--confirmed-border-strong);
+  color: var(--confirmed-fg);
+  border: 1px solid var(--confirmed-border);
 }
 
 .tag-badge.tag-pending {
   background: var(--pending-bg);
   color: var(--pending-text);
-  border-color: var(--pending-border);
+  border: 1px solid var(--pending-border);
 }
 
 .card-missing .tag-badge.tag-pending {
   background: var(--missing-bg);
-  color: var(--missing-text);
-  border-color: var(--missing-border-strong);
+  color: var(--missing-fg);
+  border: 1px solid var(--missing-border);
 }
 
 .tag-badge.tag-unclear {
   background: var(--unclear-bg);
-  color: var(--unclear-text);
-  border-color: var(--unclear-border-strong);
+  color: var(--unclear-fg);
+  border: 1px solid var(--unclear-border);
 }
 
 .tag-badge.tag-contradiction {
   background: var(--contradiction-badge-bg);
   color: var(--contradiction-badge-text);
-  border-color: var(--neon-pink);
+  border: 1px solid var(--contradiction-border);
 }
 
 .tag-badge.tag-missing {
   background: var(--missing-bg);
-  color: var(--missing-text);
-  border-color: var(--missing-border-strong);
+  color: var(--missing-fg);
+  border: 1px solid var(--missing-border);
 }
 
 .tag-badge.tag-clarified {
-  background: var(--bg-surface-panel);
-  color: var(--text-heading);
-  border-color: var(--border-brand);
+  background: var(--confirmed-bg);
+  color: var(--confirmed-fg);
+  border: 1px solid var(--confirmed-border);
 }
 
 .card-requirement {
@@ -1027,8 +1032,8 @@ textarea:focus-visible,
 }
 
 .question-row {
-  border: 1.5px solid var(--border-brand);
-  border-left: 4.5px solid var(--border-brand);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--border);
   border-radius: var(--radius-md);
   padding: 0.85rem 1rem;
   background: var(--bg-surface-panel);
@@ -1056,14 +1061,44 @@ textarea:focus-visible,
   font-weight: 700;
   padding: 0.16rem 0.54rem;
   border-radius: var(--radius-sm);
-  background: var(--accent-primary);
-  color: var(--accent-on-primary);
-  border: 1.5px solid var(--border-brand);
+  background: var(--priority-bg);
+  color: var(--priority-fg);
+  border: 1px solid var(--priority-border);
 }
 
 .question-row.is-contradiction .priority-pill {
-  background: var(--contradiction-badge-bg);
-  border-color: var(--neon-pink);
+  background: var(--priority-bg);
+  color: var(--priority-fg);
+  border-color: var(--priority-border);
+}
+
+/* Category-matched "Related: ..." chips (no grey chips) */
+.question-row .question-meta .btn-secondary {
+  background: var(--unclear-bg);
+  color: var(--unclear-fg);
+  border: 1px solid var(--unclear-border);
+  font-weight: 600;
+}
+
+.question-row .question-meta .btn-secondary:hover:not(:disabled) {
+  background: var(--unclear-bg);
+  filter: brightness(1.08);
+}
+
+.question-row[data-question-category='Contradiction'] .question-meta .btn-secondary,
+.question-row[data-question-category='Contradiction'] .question-meta .btn-secondary:hover:not(:disabled) {
+  background: var(--contradiction-bg);
+  color: var(--contradiction-text);
+  border: 1px solid var(--contradiction-border);
+}
+
+.question-row[data-question-category='Missing Decision'] .question-meta .btn-secondary,
+.question-row[data-question-category='Missing Decision'] .question-meta .btn-secondary:hover:not(:disabled),
+.question-row[data-question-category='Missing'] .question-meta .btn-secondary,
+.question-row[data-question-category='Missing'] .question-meta .btn-secondary:hover:not(:disabled) {
+  background: var(--missing-bg);
+  color: var(--missing-fg);
+  border: 1px solid var(--missing-border);
 }
 
 .question-text {
@@ -1221,7 +1256,7 @@ textarea:focus-visible,
   border-radius: var(--radius-sm);
   background: var(--unclear-bg);
   color: var(--unclear-text);
-  border: 1.5px solid var(--unclear-border-strong);
+  border: 1px solid var(--unclear-border-strong);
   margin-right: 0.4rem;
 }
 
@@ -1232,7 +1267,8 @@ textarea:focus-visible,
 }
 
 [data-testid='brief-missing-section'] .tbc-tag,
-[data-question-category='Missing Decision'] .tag-badge.tag-unclear {
+[data-question-category='Missing Decision'] .tag-badge.tag-unclear,
+[data-question-category='Missing'] .tag-badge.tag-unclear {
   background: var(--missing-bg);
   color: var(--missing-text);
   border-color: var(--missing-border-strong);
@@ -1473,8 +1509,8 @@ textarea:focus-visible,
 .history-sidebar {
   width: 280px;
   flex: 0 0 280px;
-  background: var(--bg-page);
-  border-right: 1.5px solid var(--border-brand);
+  background: var(--bg-surface-panel);
+  border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   position: sticky;
@@ -1559,6 +1595,87 @@ textarea:focus-visible,
   display: flex;
   flex-direction: column;
   gap: 0.85rem;
+}
+
+[data-theme='dark'],
+[data-theme='dark'] body,
+[data-theme='dark'] .history-sidebar,
+[data-theme='dark'] .sidebar-list-body,
+[data-theme='dark'] .original-text-body {
+  color-scheme: dark;
+  scrollbar-color: #a8668a #1a0c13;
+}
+
+[data-theme='dark'] .summary-bar,
+[data-theme='dark'] .hero-card,
+[data-theme='dark'] .login-card,
+[data-theme='dark'] .brief-section-block,
+[data-theme='dark'] .duplicate-prompt-banner,
+[data-theme='dark'] .card-question-box,
+[data-theme='dark'] .clarification-preview {
+  border: 1px solid var(--border);
+  background: var(--panel);
+}
+
+[data-theme='dark'] .sidebar-controls {
+  background: var(--panel);
+}
+
+[data-theme='dark'] .history-item-card,
+[data-theme='dark'] .question-row,
+[data-theme='dark'] .brief-approved-row,
+[data-theme='dark'] .deliverable-row,
+[data-theme='dark'] .metric-chip,
+[data-theme='dark'] .demo-info-banner {
+  border: 1px solid var(--border);
+  background: var(--card);
+}
+
+[data-theme='dark'] .metric-chip.confirmed {
+  background: var(--confirmed-bg);
+  color: var(--confirmed-fg);
+  border-color: var(--confirmed-fg);
+}
+
+[data-theme='dark'] .metric-chip.unclear {
+  background: var(--unclear-bg);
+  color: var(--unclear-fg);
+  border-color: var(--unclear-fg);
+}
+
+[data-theme='dark'] .metric-chip.contradiction {
+  background: var(--contra-bg);
+  color: var(--contra-fg);
+  border-color: var(--contra-fg);
+}
+
+[data-theme='dark'] .metric-chip.missing {
+  background: var(--missing-bg);
+  color: var(--missing-fg);
+  border-color: var(--missing-fg);
+}
+
+[data-theme='dark'] .question-row.is-contradiction {
+  background: var(--contra-bg);
+  border: 1px solid var(--contra-fg);
+  border-left: 4px solid var(--contra-fg);
+}
+
+[data-theme='dark'] .btn-primary {
+  background: var(--btn);
+  color: #ffffff;
+  border: 1px solid var(--border);
+}
+
+[data-theme='dark'] .btn-approve.is-approved {
+  background: var(--confirmed-bg);
+  color: var(--confirmed-fg);
+  border: 1px solid var(--confirmed-fg);
+}
+
+[data-theme='dark'] .history-search-mark {
+  color: var(--text);
+  border-bottom: 2px solid var(--unclear-fg);
 }
 
 .sidebar-date-group {
