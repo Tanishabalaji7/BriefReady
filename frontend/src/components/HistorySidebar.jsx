@@ -334,6 +334,7 @@ export function HistorySidebar({
                   const isActive = activeHistoryId === item.id;
                   const isConfirmingDelete = confirmDeleteId === item.id;
                   const isBusy = busyActionId === item.id;
+                  const countsTooltip = `${item.confirmed_count} confirmed (${item.approved_count} approved), ${item.unclear_count} unclear, ${item.missing_count} missing`;
 
                   return (
                     <article
@@ -348,11 +349,11 @@ export function HistorySidebar({
                         data-testid={`history-open-${item.id}`}
                       >
                         <div className="history-item-top">
-                          <span className="history-item-title">
+                          <span className="history-item-title" title={item.title}>
                             {renderHighlightedMatch(item.title, debouncedQuery)}
                           </span>
                           <span
-                            className={`tag-badge ${
+                            className={`tag-badge history-status-badge ${
                               item.status === 'approved' ? 'tag-approved' : 'tag-pending'
                             }`}
                           >
@@ -370,18 +371,30 @@ export function HistorySidebar({
                           </div>
                         )}
 
-                        <div className="history-item-counts">
+                        <div
+                          className="history-item-counts"
+                          title={item.has_results ? countsTooltip : 'Not yet analyzed'}
+                        >
                           {!item.has_results ? (
                             <span className="tag-badge tag-pending">Not yet analyzed</span>
                           ) : (
                             <>
-                              <span className="tag-badge tag-approved">
+                              <span
+                                className="tag-badge tag-approved"
+                                title={countsTooltip}
+                              >
                                 C:{item.confirmed_count} ({item.approved_count}✓)
                               </span>
-                              <span className="tag-badge tag-unclear">
+                              <span
+                                className="tag-badge tag-unclear"
+                                title={countsTooltip}
+                              >
                                 U:{item.unclear_count}
                               </span>
-                              <span className="tag-badge tag-missing">
+                              <span
+                                className="tag-badge tag-missing"
+                                title={countsTooltip}
+                              >
                                 M:{item.missing_count}
                               </span>
                             </>
@@ -395,6 +408,7 @@ export function HistorySidebar({
                           className="btn btn-secondary btn-xs"
                           onClick={() => onSelectHistoryItem(item.id)}
                           disabled={isBusy}
+                          aria-label={`Open analysis: ${item.title}`}
                           data-testid={`history-open-btn-${item.id}`}
                         >
                           <ExternalLink size={12} aria-hidden="true" />
@@ -406,6 +420,7 @@ export function HistorySidebar({
                           className="btn btn-secondary btn-xs"
                           onClick={() => handleDuplicate(item)}
                           disabled={isBusy}
+                          aria-label={`Duplicate analysis: ${item.title}`}
                           data-testid={`history-duplicate-${item.id}`}
                         >
                           <CopyPlus size={12} aria-hidden="true" />
@@ -417,6 +432,7 @@ export function HistorySidebar({
                           className="btn btn-secondary btn-xs"
                           onClick={() => handleExportPdf(item)}
                           disabled={isBusy || !item.has_results}
+                          aria-label={`Export PDF for analysis: ${item.title}`}
                           data-testid={`history-pdf-${item.id}`}
                         >
                           <Download size={12} aria-hidden="true" />
@@ -426,9 +442,10 @@ export function HistorySidebar({
                         {!isConfirmingDelete ? (
                           <button
                             type="button"
-                            className="btn btn-ghost-danger btn-xs"
+                            className="btn btn-danger-tinted btn-xs"
                             onClick={() => setConfirmDeleteId(item.id)}
                             disabled={isBusy}
+                            aria-label={`Delete analysis: ${item.title}`}
                             data-testid={`history-delete-${item.id}`}
                           >
                             <Trash2 size={12} aria-hidden="true" />
@@ -438,9 +455,10 @@ export function HistorySidebar({
                           <div className="history-confirm-inline">
                             <button
                               type="button"
-                              className="btn btn-primary btn-xs"
+                              className="btn btn-danger-tinted btn-xs"
                               onClick={() => handleConfirmDelete(item.id)}
                               disabled={isBusy}
+                              aria-label={`Confirm delete analysis: ${item.title}`}
                               data-testid={`history-confirm-delete-${item.id}`}
                             >
                               Confirm
@@ -450,6 +468,7 @@ export function HistorySidebar({
                               className="btn btn-secondary btn-xs"
                               onClick={() => setConfirmDeleteId(null)}
                               disabled={isBusy}
+                              aria-label={`Cancel delete analysis: ${item.title}`}
                             >
                               Cancel
                             </button>
