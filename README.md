@@ -152,7 +152,17 @@ Keep `VITE_API_BASE_URL=` empty for local development so Vite proxies `/api/*` d
 
 ## Running the Application Locally
 
-### Start the Backend (Terminal 1)
+### Option A: Single Localhost Link (Recommended — Unified App)
+Build the React frontend and serve both the UI and FastAPI API from one URL (`http://localhost:8000`):
+```bash
+cd BriefReady
+./start.sh
+```
+Open **`http://localhost:8000`** in your browser. Both the React workspace (`/`) and FastAPI endpoints (`/api/analyze`, `/api/export-pdf`, `/api/health`) run together on port `8000`.
+
+### Option B: Separate Dev Servers (Hot Reload)
+
+#### Start the Backend (Terminal 1)
 ```bash
 cd BriefReady/backend
 source .venv/bin/activate
@@ -160,7 +170,7 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 API health check: `http://127.0.0.1:8000/api/health`
 
-### Start the Frontend (Terminal 2)
+#### Start the Frontend (Terminal 2)
 ```bash
 cd BriefReady/frontend
 npm run dev
@@ -215,3 +225,4 @@ BriefReady is configured for public deployment with zero hardcoded local paths a
 - **Session-only state**: Per Round 2 boundaries, there is no database persistence or user authentication; refreshing or resetting clears the active brief.
 - **Manual client clarification**: Clarification Links, public client mini-forms, and Slack/email integrations are intentionally deferred to Round 3.
 - **Fallback semantics**: Deterministic fallback catches common patterns reliably, but live semantic reasoning requires configuring a valid `GEMINI_API_KEY` on the backend.
+

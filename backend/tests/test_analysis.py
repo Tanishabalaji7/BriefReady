@@ -42,6 +42,16 @@ def test_health_endpoint():
     assert body["service"] == "BriefReady API"
 
 
+def test_unified_frontend_served_from_root():
+    res = client.get("/")
+    assert res.status_code == 200
+    assert "text/html" in res.headers["content-type"]
+    assert "BriefReady" in res.text
+
+    missing_api = client.get("/api/does-not-exist")
+    assert missing_api.status_code == 404
+
+
 def test_empty_and_whitespace_input_rejected():
     for bad in ("", "   \n\t  "):
         res = client.post("/api/analyze", json={"text": bad})

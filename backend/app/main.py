@@ -2,15 +2,29 @@
 
 from __future__ import annotations
 
-from fastapi import FastAPI, Request, status
+import os
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.config import configure_logging, get_settings
 from app.routes.analyze import router as analyze_router
 from app.routes.export import router as export_router
 from app.routes.health import router as health_router
+
+_DEFAULT_FRONTEND_DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
+
+
+def _resolve_frontend_dist() -> Path | None:
+    custom = os.getenv("FRONTEND_DIST_DIR", "").strip()
+    candidate = Path(custom) if custom else _DEFAULT_FRONTEND_DIST
+    if candidate.is_dir() and (candidate / "index.html").is_file():
+        return candidate
+    return None
 
 
 def create_app() -> FastAPI:
@@ -55,6 +69,34 @@ def create_app() -> FastAPI:
     app.include_router(health_router)
     app.include_router(analyze_router)
     app.include_router(export_router)
+
+    frontend_dist = _resolve_frontend_dist()
+    if frontend_dist is not None:
+        assets_dir = frontend_dist / "assets"
+        if assets_dir.is_dir():
+            app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="frontend-assets")
+
+        index_file = frontend_dist / "index.html"
+
+        @app.get("/", include_in_schema=False)
+        async def serve_spa_root() -> FileResponse:
+            return FileResponse(index_file)
+
+        @app.get("/{full_path:path}", include_in_schema=False)
+        async def serve_spa_fallback(full_path: str) -> FileResponse:
+            if full_path.startswith("api/") or full_path == "api":
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="API endpoint not found.",
+                )
+            requested = (frontend_dist / full_path).resolve()
+            if (
+                requested.is_file()
+                and frontend_dist.resolve() in requested.parents
+            ):
+                return FileResponse(requested)
+            return FileResponse(index_file)
+
     return app
 
 
