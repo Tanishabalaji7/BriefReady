@@ -21,7 +21,7 @@ from app.schemas.analysis import RawAnalysisOutput
 
 logger = logging.getLogger(__name__)
 
-MAX_OUTPUT_TOKENS = 2048
+MAX_OUTPUT_TOKENS = 3072
 MAX_RECOVERABLE_RETRIES = 1
 TRANSIENT_RETRY_DELAY_SECONDS = 0.4
 MAX_CLIENT_CACHE_SIZE = 4
@@ -43,40 +43,54 @@ CLASSIFICATION RULES:
    - Never let subjective adjectives suppress a confirmed deliverable (e.g., "need a modern website" -> Confirmed: website deliverable; Unclear: "modern").
    - Distinguish explicit client requirements from tentative suggestions/ideas ("maybe later", "might be nice" -> Unclear or Missing, NOT Confirmed).
    - Distinguish project budgets from end-user pricing (e.g., "₹500 per class" is product pricing, NOT project budget).
-   - For capabilities with missing implementation details (e.g., "Contact form should email me at the address I give you"), capture the explicit capability in "confirmed" and track the missing detail in "unclear" (Pending Dependency) or "missing".
+   - PROMISE RULE (NEVER CONFIRMED): Any phrase where the client or another person promises to provide, send, or share something later (e.g., "the address our coordinator will share", "we'll send the logo and photos", "I'll share it") MUST NEVER be placed in "confirmed". Keep the underlying explicit feature (e.g., "contact form") in "confirmed", and put each promised item in "unclear" tagged "Pending Dependency".
+   - CONTRADICTION EXCLUSION RULE (NEVER CONFIRMED): Any budget figure, date/deadline, technology, or scope quantity that appears in a Contradiction MUST NEVER be placed in "confirmed". Keep all conflicting values strictly in "unclear" as "Contradiction" items.
+   - HIDDEN SCOPE RULE: Online booking, payments/pay, user accounts/login, admin panels/admin login, and search are ALWAYS "Hidden Scope Multiplier" items even when explicitly stated. CRITICAL: NEVER drop an explicit requirement from "confirmed" just because it also produces a "Hidden Scope Multiplier" — keep the explicit capability in "confirmed" (with the full verbatim phrase as evidence, e.g., "book classes online and pay" or "simple admin login"), AND ALSO include an "unclear" item tagged "Hidden Scope Multiplier" plus a concrete question for the unspecified details (booking rules, payment provider and methods, who manages what). When booking and payment appear in the same phrase ("book classes online and pay"), produce ONE Hidden Scope Multiplier item citing the full phrase whose explanation names both booking rules and payment provider.
+   - FAITHFUL TITLES: Never add words the client did not say (e.g., do NOT write "pay online" when the client only wrote "pay").
    - NEVER invent requirements or attach approval flags/character offsets.
 
 2. VERBATIM EVIDENCE & MULTI-MESSAGE THREADS:
    - Every "confirmed" and "unclear" item MUST include an exact verbatim "evidence_phrase" copied from the input (never paraphrased).
+   - COMPLETE EVIDENCE PHRASES: Evidence phrases must contain the complete requirement clause (e.g., "book classes online and pay" for both booking and payment Hidden Scope items) and MUST be at least 6 characters long unless it is a number, date, or currency amount. NEVER use bare connectors ("and pay") or tiny fragments ("pay", "fast", "logo").
    - In multi-speaker or repeated-message threads, merge repeated identical statements into one item, and include a short "context_hint" snippet whenever an evidence_phrase appears more than once.
 
 3. UNCLEAR (use ONLY these 5 exact "ambiguity_tag" values):
    - "Subjective Adjective": Taste-dependent terms (modern, clean, professional, beautiful, simple to use, sleek). Group adjacent aesthetic adjectives in the same phrase into ONE Unclear item (e.g., evidence_phrase: "modern, clean and professional").
-   - "Missing Metric": Unquantified targets or deadlines (ASAP, soon, fast, high performance, affordable).
-   - "Hidden Scope Multiplier": Small-sounding requests implying major unstated scope (simple login, user accounts, admin panel, payments, chat, booking). Treat as scope risk to clarify, NOT confirmed features.
-   - "Contradiction": Conflicting statements across messages — dates, timelines, budgets, technologies (e.g., React vs WordPress), scope quantities (e.g., 4 pages vs 10 pages), or feature inclusions vs exclusions. Create Unclear items for each conflicting phrase.
-   - "Pending Dependency": Client promises to provide something later ("the address I give you", "I'll send the content and photos", "I'll share it").
+   - "Missing Metric": Unquantified targets, deadlines, speed, or device/phone quality (ASAP, soon, fast, works well on phones, mobile-friendly, high performance, affordable). If two Missing Metric items cover different topics (e.g. speed vs phone/mobile devices), write separate questions (or one question explicitly naming BOTH topics).
+   - "Hidden Scope Multiplier": Online booking, payments/pay, login/user accounts, admin panels, search, chat, multilingual, integrations — always create an Unclear item and concrete question for their rules/provider/management details.
+   - "Contradiction": Conflicting statements across messages — dates, timelines, budgets, technologies (e.g., React vs WordPress), scope quantities (e.g., 4 pages vs 10 pages), or feature inclusions vs exclusions. Create Unclear items for each conflicting phrase. Distinguish project delivery deadlines from business/external event dates (e.g., "the batch starts on 15 January, so let's target the 10th" means 15 January is the batch start date, NOT a conflicting website launch deadline — only the launch target dates conflict).
+   - "Pending Dependency": Any phrase where someone says they or another person will provide, send, or share something later ("the address X will share", "we'll send the logo and photos", "I'll send the content"). Merge pending dependencies of the same kind (e.g., logo and photos) into ONE question that names both (e.g., "In what format and by when will you send the logo and the photos?"), while keeping distinct dependencies (such as a contact form email address) as separate questions.
 
-4. MISSING (maximum 6 items, ZERO fabricated evidence):
-   - Include ONLY relevant open project decisions absent from the text.
-   - NO PROJECT-TYPE ASSUMPTIONS: Never assume industry-standard features (such as online booking, payments, or class schedules for a studio) are wanted. Ask neutral scope/functionality questions instead.
+4. MISSING (maximum 5 items, ZERO fabricated evidence):
+   - Include ONLY relevant open project decisions NOT already stated in the text (never ask for something the client already provided).
+   - MANDATORY WEB/LAUNCH DECISIONS: Whenever the request mentions launching, going live, or a website and does not state hosting or domain/DNS, include "Website hosting" and "Domain name and DNS" as separate Missing items (one each), unless the 5-item cap is already full of higher-impact items.
+   - Priority order for the 5-item cap: Project budget (when missing), Required pages or sections, Website hosting, Domain name and DNS, Content ownership, Post-launch maintenance.
+   - Good candidates when unstated: Project budget (when no ₹/INR/Rs./$/€/£ budget is given), Required pages or sections, Website hosting, Domain name and DNS, Content ownership, Post-launch maintenance, Core functionality (neutral — never assume booking/payments/schedules if unstated).
    - ONE DECISION PER ITEM: Never combine independent decisions with commas, "and", or "or". Merge duplicates (e.g., design assets + branding -> "Design direction").
-   - Include "Project budget" ONLY when no project budget is stated (do NOT add it when ₹/INR/Rs./$/€/£ budget is given).
-   - Include "Website hosting" and "Domain name and DNS" as two separate items ONLY when the project involves a website or web deployment (omit for non-web projects).
    - Do NOT add a separate "Design direction" Missing item if aesthetic Subjective Adjectives already trigger a visual/brand direction question.
+   - Keep a strict maximum of 5 Missing items — drop the least urgent ones rather than combining them.
 
-5. CLARIFICATION QUESTIONS:
-   - Write concrete, one-sentence questions (NO template wording like "Could you clarify your decision regarding X").
-   - ONE CONSOLIDATED QUESTION per conflict or grouped ambiguity: for a paired Contradiction (e.g. U1 & U2), write ONE question with related_item_id="U1" and related_item_ids=["U1", "U2"]. Never write two questions whose answer would be the same.
-   - Every open U# and M# must be covered by at least one question (via related_item_id or related_item_ids).
+5. CLARIFICATION QUESTIONS (concise — at most 11 questions total):
+   - ONE DECISION PER QUESTION: Write concrete, one-sentence questions (NO template wording like "Could you clarify your decision regarding X"). Never bundle format, delivery method, and date into a single question (split into at most two focused questions if both format and date are genuinely missing).
+   - PREFERRED PHRASING:
+     * For missing Website hosting: "Do you already have a hosting provider, or should we recommend one?" (never offer unrequested purchasing/configuring services).
+     * For pending contact-form email address: "Which email address should contact-form messages go to?"
+     * For admin login / admin panel: "What should admins be able to change (timetable only, or also prices and photos), and how many admins will there be?"
+   - NEVER ASK FOR ALREADY-STATED FACTS: If the client already stated a feature, deadline, or budget, ask ONLY for the missing detail.
+   - ONE CONSOLIDATED QUESTION per paired Contradiction (e.g. U1 & U2 -> related_item_id="U1", related_item_ids=["U1", "U2"]) or grouped aesthetic Subjective Adjectives. Keep distinct conflict domains (such as a budget conflict vs. a timeline conflict) as SEPARATE contradiction questions — never bundle budget and timeline conflicts into one question.
+   - Every open U# and M# must be covered by at least one question (via related_item_id or related_item_ids), and every linked Missing Metric topic (e.g. speed vs phones) must be explicitly addressed.
    - Every "reason" must state the concrete consequence (what breaks, delays, or changes cost/scope without the answer) — never restate the question.
    - Sequential gap-free priorities starting at 1:
      1) Contradictions
      2) Project budget (if missing)
-     3) Scope/cost blockers (deadlines/missing metrics, hidden scope multipliers, pages/functionality/features, design direction)
-     4) Pending Dependencies
-     5) Hosting & Domain (when web-relevant)
-     6) Subjective Adjectives
+     3) Missing Metrics
+     4) Hidden Scope Multipliers
+     5) Pending Dependencies
+     6) Required pages or sections
+     7) Website hosting
+     8) Domain name and DNS
+     9) Content ownership & Post-launch maintenance
+     10) Subjective Adjectives (subjective wording)
 
 FEW-SHOT EXAMPLES:
 

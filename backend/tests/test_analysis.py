@@ -472,7 +472,7 @@ def test_question_quality_dedupes_design_splits_hosting_domain_blocks_templates_
     assert any(u.ambiguity_tag == "Pending Dependency" for u in res.unclear)
     assert any("email address" in q.question.lower() for q in res.questions)
     assert any("format" in q.question.lower() for q in res.questions)
-    assert any("hosted" in q.question.lower() for q in res.questions)
+    assert any("hosting" in q.question.lower() or "hosted" in q.question.lower() for q in res.questions)
     assert any("domain" in q.question.lower() and "dns" in q.question.lower() for q in res.questions)
     assert [q.priority for q in res.questions] == list(range(1, len(res.questions) + 1))
 
@@ -1234,4 +1234,382 @@ def test_contradiction_consolidation_pairs_currency_symbols_and_keeps_independen
     assert {"U3", "U4"} in link_sets
     assert {"U5", "U6"} in link_sets
     assert {"U7", "U8"} in link_sets
+
+
+def test_dance_academy_promise_rule_hidden_scope_phone_metric_and_question_cap():
+    dance_text = (
+        "Hi, we run a dance academy and need a new website. Students should be able to book classes online and pay. "
+        "The site must load fast and work well on phones. Add a contact form that emails the address Priya will share. "
+        "We'll send the logo and photos next week. Our budget is ₹40,000. Launch by May 10. Actually, launch on May 25."
+    )
+    res = run_analysis_pipeline(dance_text, _make_settings(api_key=""))
+
+    # Contact form & explicit capabilities stay Confirmed; promised address/logo NEVER Confirmed
+    assert any("contact form" in c.evidence_phrase.lower() for c in res.confirmed)
+    assert any("website" in c.requirement.lower() for c in res.confirmed)
+    assert not any("priya" in c.evidence_phrase.lower() or "logo" in c.evidence_phrase.lower() for c in res.confirmed)
+
+    # Third-party email promise & logo/photos promise are Pending Dependency with questions
+    pending = [u for u in res.unclear if u.ambiguity_tag == "Pending Dependency"]
+    assert any("priya" in u.evidence_phrase.lower() for u in pending)
+    assert any("logo" in u.evidence_phrase.lower() for u in pending)
+
+    # Booking & payment Hidden Scope item(s) use full phrase (never bare "and pay") and cover both topics
+    hidden = [u for u in res.unclear if u.ambiguity_tag == "Hidden Scope Multiplier"]
+    assert len(hidden) >= 1
+    for h in hidden:
+        assert not h.evidence_phrase.lower().startswith("and ")
+    hs_expls = " ".join(h.explanation.lower() for h in hidden)
+    assert "book" in hs_expls and "payment" in hs_expls
+    assert any("book" in q.question.lower() for q in res.questions)
+    assert any("payment" in q.question.lower() for q in res.questions)
+
+    # Phone/mobile requirement has its own question
+    assert any("mobile" in q.question.lower() or "phone" in q.question.lower() for q in res.questions)
+    # Email address has a question
+    assert any("email address" in q.question.lower() for q in res.questions)
+    # Max 5 Missing items and at most 11 questions total
+    assert len(res.missing) <= 5
+    assert len(res.questions) <= 11
+    # Budget was stated (₹40,000), so no false Missing budget item
+    assert not any("budget" in m.decision.lower() for m in res.missing)
+
+    # Also verify Gemini putting a promise into Confirmed is stripped by the pipeline Promise Rule
+    raw_bad_promise = RawAnalysisOutput(
+        confirmed=[
+            RawConfirmedItem(id="C1", requirement="Contact form", evidence_phrase="Add a contact form"),
+            RawConfirmedItem(id="C2", requirement="Priya's address", evidence_phrase="the address Priya will share"),
+        ],
+        unclear=[],
+        missing=[],
+        questions=[],
+    )
+    res_pr = verify_and_normalize_analysis(dance_text, raw_bad_promise, analysis_mode="gemini")
+    assert all("priya" not in c.evidence_phrase.lower() for c in res_pr.confirmed)
+    assert any(
+        u.ambiguity_tag == "Pending Dependency" and "priya" in u.evidence_phrase.lower()
+        for u in res_pr.unclear
+    )
+
+
+def test_generic_promise_detection_across_names_roles_and_wording_without_blocking_confirmed_features():
+    text = (
+        "The site must include a contact form. "
+        "Rahul will email the brand kit on Monday. "
+        "I'll share the product list later. "
+        "Our manager will confirm the domain. "
+        "Final testimonials to be provided later."
+    )
+    res = run_analysis_pipeline(text, _make_settings(api_key=""))
+
+    # "The site must include a contact form" stays Confirmed
+    assert any("contact form" in c.evidence_phrase.lower() for c in res.confirmed)
+
+    # All four promises become Pending Dependency and NEVER appear in Confirmed
+    pending_phrases = [
+        u.evidence_phrase.lower()
+        for u in res.unclear
+        if u.ambiguity_tag == "Pending Dependency"
+    ]
+    assert any("rahul will email the brand kit on monday" in p for p in pending_phrases)
+    assert any("i'll share the product list later" in p for p in pending_phrases)
+    assert any("our manager will confirm the domain" in p for p in pending_phrases)
+    assert any("to be provided later" in p for p in pending_phrases)
+
+    confirmed_joined = " | ".join(
+        f"{c.requirement} {c.evidence_phrase}".lower() for c in res.confirmed
+    )
+    assert "brand kit" not in confirmed_joined
+    assert "product list" not in confirmed_joined
+    assert "confirm the domain" not in confirmed_joined
+
+    # Even if Gemini mistakenly puts a promise in Confirmed, pipeline strips it
+    raw = RawAnalysisOutput(
+        confirmed=[
+            RawConfirmedItem(id="C1", requirement="Include a contact form", evidence_phrase="include a contact form"),
+            RawConfirmedItem(id="C2", requirement="Brand kit on Monday", evidence_phrase="Rahul will email the brand kit on Monday"),
+            RawConfirmedItem(id="C3", requirement="Manager confirms domain", evidence_phrase="Our manager will confirm the domain"),
+        ],
+        unclear=[],
+        missing=[],
+        questions=[],
+    )
+    res_g = verify_and_normalize_analysis(text, raw, analysis_mode="gemini")
+    assert [c.evidence_phrase for c in res_g.confirmed] == ["include a contact form"]
+    assert len([u for u in res_g.unclear if u.ambiguity_tag == "Pending Dependency"]) >= 3
+
+
+def test_contradictory_budget_date_and_quantity_values_never_appear_in_confirmed():
+    text = (
+        "Build a grocery delivery website. Budget is ₹1,50,000 and delivery in 30 days with 6 pages. "
+        "Actually, keep the budget at ₹1,00,000, deliver in 15 days, and make it 12 pages."
+    )
+    # Simulate Gemini mistakenly putting conflicting budget/date/page values into Confirmed
+    raw = RawAnalysisOutput(
+        confirmed=[
+            RawConfirmedItem(id="C1", requirement="Build a grocery delivery website", evidence_phrase="grocery delivery website"),
+            RawConfirmedItem(id="C2", requirement="Project budget of ₹1,50,000", evidence_phrase="Budget is ₹1,50,000"),
+            RawConfirmedItem(id="C3", requirement="Delivery in 30 days", evidence_phrase="delivery in 30 days"),
+            RawConfirmedItem(id="C4", requirement="Website has 6 pages", evidence_phrase="6 pages"),
+        ],
+        unclear=[
+            RawUnclearItem(id="U1", requirement="Budget ₹1,50,000", evidence_phrase="₹1,50,000", ambiguity_tag="Contradiction", explanation="Conflicts with ₹1,00,000."),
+            RawUnclearItem(id="U2", requirement="Budget ₹1,00,000", evidence_phrase="₹1,00,000", ambiguity_tag="Contradiction", explanation="Conflicts with ₹1,50,000."),
+            RawUnclearItem(id="U3", requirement="30 days delivery", evidence_phrase="delivery in 30 days", ambiguity_tag="Contradiction", explanation="Conflicts with 15 days."),
+            RawUnclearItem(id="U4", requirement="15 days delivery", evidence_phrase="deliver in 15 days", ambiguity_tag="Contradiction", explanation="Conflicts with 30 days."),
+            RawUnclearItem(id="U5", requirement="6 pages", evidence_phrase="6 pages", ambiguity_tag="Contradiction", explanation="Conflicts with 12 pages."),
+            RawUnclearItem(id="U6", requirement="12 pages", evidence_phrase="12 pages", ambiguity_tag="Contradiction", explanation="Conflicts with 6 pages."),
+        ],
+        missing=[],
+        questions=[],
+    )
+    res = verify_and_normalize_analysis(text, raw, analysis_mode="gemini")
+    # ONLY the non-contradictory deliverable survives in Confirmed
+    assert [(c.id, c.requirement) for c in res.confirmed] == [("C1", "Build a grocery delivery website")]
+    # Three independent conflicts -> 3 consolidated contradiction questions
+    contra_qs = [q for q in res.questions if q.category == "Contradiction"]
+    assert len(contra_qs) == 3
+    assert len(res.questions) <= 9
+
+
+def test_dance_academy_three_message_thread_and_grocery_delivery_conflicts():
+    dance_thread = (
+        "Priya: Hi! We run a dance academy and need a new website. Students should be able to book classes online and pay. "
+        "It should load fast and work well on phones. Add a contact form that emails the address Priya will share. "
+        "Our budget is ₹60,000 and we want to launch by 5 January.\n"
+        "Priya (two days later): We'll send the logo and photos next week. Actually, can we launch by the 10th?\n"
+        "Arjun: Please keep it under ₹40,000. The new batch starts 15 January so we must go live by 15 January."
+    )
+    res_dance = run_analysis_pipeline(dance_thread, _make_settings(api_key=""))
+    # No budget figure in Confirmed (₹60,000 vs under ₹40,000 conflict)
+    assert not any(
+        "60,000" in c.requirement or "40,000" in c.requirement or "budget" in c.requirement.lower()
+        for c in res_dance.confirmed
+    )
+    # Two distinct conflict groups: timeline (5 January / the 10th / 15 January) & budget (₹60,000 / ₹40,000)
+    contra_qs = [q for q in res_dance.questions if q.category == "Contradiction"]
+    assert len(contra_qs) == 2
+    contra_phrases = [u.evidence_phrase.lower() for u in res_dance.unclear if u.ambiguity_tag == "Contradiction"]
+    assert any("5 january" in p for p in contra_phrases)
+    assert any("the 10th" in p for p in contra_phrases)
+    assert any("15 january" in p for p in contra_phrases)
+    assert any("60,000" in p for p in contra_phrases)
+    assert any("40,000" in p for p in contra_phrases)
+    # Email address & logo/photos are Pending Dependency
+    pending = [u.evidence_phrase.lower() for u in res_dance.unclear if u.ambiguity_tag == "Pending Dependency"]
+    assert any("address" in p for p in pending)
+    assert any("logo" in p for p in pending)
+    # Phone question present and max 11 questions
+    assert any("phone" in q.question.lower() or "mobile" in q.question.lower() for q in res_dance.questions)
+    assert len(res_dance.questions) <= 11
+    assert res_dance.questions[0].category == "Contradiction"
+    assert res_dance.questions[1].category == "Contradiction"
+
+    # Hosting and domain/DNS must appear as separate Missing Decisions on dance academy request
+    missing_decisions = [m.decision for m in res_dance.missing]
+    assert "Website hosting" in missing_decisions
+    assert "Domain name and DNS" in missing_decisions
+
+    # Hidden Scope evidence uses full phrase "book classes online and pay" (no <6-char fragment)
+    hidden_dance = [u for u in res_dance.unclear if u.ambiguity_tag == "Hidden Scope Multiplier"]
+    assert hidden_dance
+    assert all(u.evidence_phrase == "book classes online and pay" for u in hidden_dance)
+
+    # Logo and photos merged into one Pending Dependency question naming both; email stays separate
+    pending_qs = [q for q in res_dance.questions if q.category == "Pending Dependency"]
+    assert len(pending_qs) == 2
+    assert any("email address" in q.question.lower() for q in pending_qs)
+    assert any("logo" in q.question.lower() and "photos" in q.question.lower() for q in pending_qs)
+
+    # Also test Gemini-style output where Gemini omitted hosting/domain, split logo+photos,
+    # and returned short evidence "pay": pipeline must inject hosting/domain, merge logo+photos,
+    # and expand "pay" to "book classes online and pay".
+    raw_gemini_dance = RawAnalysisOutput(
+        confirmed=[
+            RawConfirmedItem(id="C1", requirement="Build a new website", evidence_phrase="need a new website"),
+            RawConfirmedItem(id="C2", requirement="Students can book classes online", evidence_phrase="book classes online"),
+            RawConfirmedItem(id="C3", requirement="Students can pay", evidence_phrase="pay"),
+            RawConfirmedItem(id="C4", requirement="Add a contact form", evidence_phrase="Add a contact form"),
+        ],
+        unclear=[
+            RawUnclearItem(id="U1", requirement="Budget ₹60,000", evidence_phrase="budget is ₹60,000", ambiguity_tag="Contradiction", explanation="Conflicts with ₹40,000."),
+            RawUnclearItem(id="U2", requirement="Budget under ₹40,000", evidence_phrase="keep it under ₹40,000", ambiguity_tag="Contradiction", explanation="Conflicts with ₹60,000."),
+            RawUnclearItem(id="U3", requirement="Launch 5 January", evidence_phrase="launch by 5 January", ambiguity_tag="Contradiction", explanation="Conflicts with 10th and 15 January."),
+            RawUnclearItem(id="U4", requirement="Launch 10th", evidence_phrase="launch by the 10th", ambiguity_tag="Contradiction", explanation="Conflicts with 5 January and 15 January."),
+            RawUnclearItem(id="U5", requirement="Go live 15 January", evidence_phrase="go live by 15 January", ambiguity_tag="Contradiction", explanation="Conflicts with 5 January and 10th."),
+            RawUnclearItem(id="U6", requirement="Load fast", evidence_phrase="load fast", ambiguity_tag="Missing Metric", explanation="No target load time."),
+            RawUnclearItem(id="U7", requirement="Work well on phones", evidence_phrase="work well on phones", ambiguity_tag="Missing Metric", explanation="No target devices."),
+            RawUnclearItem(id="U8", requirement="Email address pending", evidence_phrase="the address Priya will share", ambiguity_tag="Pending Dependency", explanation="Email not yet supplied."),
+            RawUnclearItem(id="U9", requirement="Logo pending", evidence_phrase="send the logo", ambiguity_tag="Pending Dependency", explanation="Logo not yet supplied."),
+            RawUnclearItem(id="U10", requirement="Photos pending", evidence_phrase="photos next week", ambiguity_tag="Pending Dependency", explanation="Photos not yet supplied."),
+            RawUnclearItem(id="U11", requirement="Online booking rules", evidence_phrase="book classes online", ambiguity_tag="Hidden Scope Multiplier", explanation="Booking rules unspecified."),
+            RawUnclearItem(id="U12", requirement="Payment provider", evidence_phrase="pay", ambiguity_tag="Hidden Scope Multiplier", explanation="Payment provider unspecified."),
+        ],
+        missing=[
+            RawMissingItem(id="M1", decision="Required website pages", why_it_matters="Determines layout effort."),
+            RawMissingItem(id="M2", decision="Content ownership", why_it_matters="Determines who writes copy."),
+        ],
+        questions=[
+            RawQuestionItem(id="Q1", question="Should the budget be ₹60,000 or under ₹40,000?", related_item_id="U1", related_item_ids=["U1", "U2"], priority=1, reason="Wrong budget causes re-estimation.", category="Contradiction"),
+            RawQuestionItem(id="Q2", question="Should we launch by 5 January, 10 January, or 15 January?", related_item_id="U3", related_item_ids=["U3", "U4", "U5"], priority=2, reason="Conflicting deadlines block scheduling.", category="Contradiction"),
+            RawQuestionItem(id="Q3", question="What load speed and mobile devices must be supported?", related_item_id="U6", related_item_ids=["U6", "U7"], priority=3, reason="Without metrics QA cannot verify targets.", category="Missing Metric"),
+            RawQuestionItem(id="Q4", question="What booking rules and payment provider should be used?", related_item_id="U11", related_item_ids=["U11", "U12"], priority=4, reason="Booking and payment scope affect architecture and cost.", category="Hidden Scope Multiplier"),
+            RawQuestionItem(id="Q5", question="Which exact pages should be included?", related_item_id="M1", priority=5, reason="Page count drives design and build hours.", category="Missing Decision"),
+            RawQuestionItem(id="Q6", question="Which email address should the contact form send to?", related_item_id="U8", priority=6, reason="Form cannot be configured without the recipient email.", category="Pending Dependency"),
+            RawQuestionItem(id="Q7", question="In what format will you send the logo?", related_item_id="U9", priority=7, reason="Design depends on receiving the logo.", category="Pending Dependency"),
+            RawQuestionItem(id="Q8", question="In what format will you send the photos?", related_item_id="U10", priority=8, reason="Layout depends on receiving the photos.", category="Pending Dependency"),
+        ],
+    )
+    res_gem = verify_and_normalize_analysis(
+        dance_thread, raw_gemini_dance, analysis_mode="gemini", ensure_web_launch_missing=True
+    )
+    gem_missing = [m.decision for m in res_gem.missing]
+    assert "Required website pages" in gem_missing
+    assert "Website hosting" in gem_missing
+    assert "Domain name and DNS" in gem_missing
+    # "pay" expanded to full phrase "book classes online and pay" everywhere
+    assert all(len(c.evidence_phrase) >= 6 for c in res_gem.confirmed)
+    gem_hs = [u for u in res_gem.unclear if u.ambiguity_tag == "Hidden Scope Multiplier"]
+    assert all(u.evidence_phrase == "book classes online and pay" for u in gem_hs)
+    # Logo & photos merged into ONE Pending Dependency question naming both; email stays separate
+    gem_pending_qs = [q for q in res_gem.questions if q.category == "Pending Dependency"]
+    assert len(gem_pending_qs) == 2
+    assert any("logo" in q.question.lower() and "photos" in q.question.lower() for q in gem_pending_qs)
+    assert any("email address" in q.question.lower() for q in gem_pending_qs)
+    assert len(res_gem.questions) <= 11
+    assert res_gem.questions[0].category == "Contradiction"
+    assert res_gem.questions[1].category == "Contradiction"
+
+    # Grocery delivery sample: 30 vs 15 days and ₹1,50,000 vs ₹1,00,000
+    grocery_text = (
+        "We need a grocery delivery website with online ordering and payments. "
+        "Our budget is ₹1,50,000 and it should be ready in 30 days. "
+        "Partner: Actually keep the budget at ₹1,00,000 and deliver in 15 days."
+    )
+    res_groc = run_analysis_pipeline(grocery_text, _make_settings(api_key=""))
+    assert not any("1,50,000" in c.requirement or "1,00,000" in c.requirement for c in res_groc.confirmed)
+    groc_contras = [q for q in res_groc.questions if q.category == "Contradiction"]
+    assert len(groc_contras) == 2
+    assert len(res_groc.questions) <= 11
+
+
+def test_chennai_dance_academy_merged_hidden_scope_confirmed_retention_hosting_wording_and_batch_start_date():
+    text = (
+        "Hi, we run a dance academy in Chennai and need a proper website. "
+        "It should feel energetic and premium. Students should be able to "
+        "book classes online and pay. We'll send the logo and class photos "
+        "next week. / Sorry, change of plan. We need it live by 5 January "
+        "for the new batch. Actually the batch starts on 15 January, so "
+        "let's target the 10th. Budget is around ₹60,000, and the website "
+        "should be fast and work perfectly on phones. / I think we should "
+        "keep it under ₹40,000. Also we want a simple admin login so we can "
+        "update the timetable ourselves. The contact form should email us "
+        "at the address Priya will share."
+    )
+    res = run_analysis_pipeline(text, _make_settings(api_key=""))
+
+    # 1. Conflicts: dates (5 January vs the 10th) and budgets (₹60,000 vs ₹40,000);
+    # 15 January is the batch start, NOT a conflicting launch deadline.
+    contra_qs = [q for q in res.questions if q.category == "Contradiction"]
+    assert len(contra_qs) == 2
+    contra_items = [u for u in res.unclear if u.ambiguity_tag == "Contradiction"]
+    contra_ev = [u.evidence_phrase.lower() for u in contra_items]
+    assert any("5 january" in p for p in contra_ev)
+    assert any("the 10th" in p for p in contra_ev)
+    assert not any("15 january" in p for p in contra_ev)
+    assert any("60,000" in p for p in contra_ev)
+    assert any("40,000" in p for p in contra_ev)
+    assert not any("60,000" in c.requirement or "40,000" in c.requirement for c in res.confirmed)
+
+    # 2. Hidden Scope Multiplier items: booking/payment merged into ONE item naming both topics,
+    # plus separate admin login Hidden Scope item.
+    hs_items = [u for u in res.unclear if u.ambiguity_tag == "Hidden Scope Multiplier"]
+    bp_hs = [u for u in hs_items if u.evidence_phrase == "book classes online and pay"]
+    assert len(bp_hs) == 1
+    assert "booking rules" in bp_hs[0].explanation.lower()
+    assert "payment provider" in bp_hs[0].explanation.lower()
+    assert any("admin login" in u.evidence_phrase.lower() for u in hs_items)
+
+    # 3. Explicit requirements stay in Confirmed even when they also produce Hidden Scope items
+    assert any("book classes online and pay" in c.evidence_phrase.lower() for c in res.confirmed)
+    assert any("admin login" in c.evidence_phrase.lower() for c in res.confirmed)
+    assert any("website" in c.requirement.lower() for c in res.confirmed)
+
+    # 4. Missing Decisions MUST still include pages, Website hosting, and Domain name and DNS
+    missing_names = [m.decision for m in res.missing]
+    assert "Required website pages" in missing_names
+    assert "Website hosting" in missing_names
+    assert "Domain name and DNS" in missing_names
+
+    # 5. Reworded questions verified (contact email, admin, hosting)
+    all_q_texts = [q.question for q in res.questions]
+    assert "Which email address should contact-form messages go to?" in all_q_texts
+    assert (
+        "What should admins be able to change (timetable only, or also prices and photos), "
+        "and how many admins will there be?"
+    ) in all_q_texts
+    assert "Do you already have a hosting provider, or should we recommend one?" in all_q_texts
+
+    # 6. Question cap <= 11, strict ranking (Contradiction -> Metric -> Hidden Scope -> Pending -> pages/hosting/domain -> Subjective)
+    assert len(res.questions) <= 11
+    assert res.questions[0].category == "Contradiction"
+    assert res.questions[1].category == "Contradiction"
+    assert res.questions[-1].category == "Subjective Adjective"
+
+    # 5. Hosting question wording guard (no unrequested services) + Gemini-path merge & Confirmed retention
+    raw_gem = RawAnalysisOutput(
+        confirmed=[
+            RawConfirmedItem(id="C1", requirement="Build a website for a dance academy in Chennai", evidence_phrase="proper website"),
+            RawConfirmedItem(id="C2", requirement="Add a contact form", evidence_phrase="The contact form should email us"),
+        ],
+        unclear=[
+            RawUnclearItem(id="U1", requirement="Booking rules", evidence_phrase="book classes online and pay", ambiguity_tag="Hidden Scope Multiplier", explanation="Booking rules unspecified."),
+            RawUnclearItem(id="U2", requirement="Payment provider", evidence_phrase="book classes online and pay", ambiguity_tag="Hidden Scope Multiplier", explanation="Payment provider unspecified."),
+            RawUnclearItem(id="U3", requirement="Simple admin login", evidence_phrase="simple admin login", ambiguity_tag="Hidden Scope Multiplier", explanation="Admin roles and security unspecified."),
+            RawUnclearItem(id="U4", requirement="Live by 5 January", evidence_phrase="live by 5 January", ambiguity_tag="Contradiction", explanation="Conflicts with target the 10th."),
+            RawUnclearItem(id="U5", requirement="Batch starts 15 January", evidence_phrase="batch starts on 15 January", ambiguity_tag="Contradiction", explanation="False event-date contradiction."),
+            RawUnclearItem(id="U6", requirement="Target the 10th", evidence_phrase="target the 10th", ambiguity_tag="Contradiction", explanation="Conflicts with live by 5 January."),
+            RawUnclearItem(id="U7", requirement="Budget ₹60,000", evidence_phrase="around ₹60,000", ambiguity_tag="Contradiction", explanation="Conflicts with ₹40,000."),
+            RawUnclearItem(id="U8", requirement="Budget under ₹40,000", evidence_phrase="keep it under ₹40,000", ambiguity_tag="Contradiction", explanation="Conflicts with ₹60,000."),
+        ],
+        missing=[
+            RawMissingItem(id="M1", decision="Website hosting", why_it_matters="Affects deployment."),
+        ],
+        questions=[
+            RawQuestionItem(id="Q1", question="Should we target ₹60,000 or under ₹40,000?", related_item_id="U7", related_item_ids=["U7", "U8"], priority=1, reason="Wrong budget causes scope overrun.", category="Contradiction"),
+            RawQuestionItem(id="Q2", question="Should we launch by 5 January or target the 10th?", related_item_id="U4", related_item_ids=["U4", "U6"], priority=2, reason="Conflicting deadlines block scheduling.", category="Contradiction"),
+            RawQuestionItem(id="Q3", question="What booking rules and payment provider should be used?", related_item_id="U1", related_item_ids=["U1", "U2"], priority=3, reason="Booking and payment scope affect backend architecture.", category="Hidden Scope Multiplier"),
+            RawQuestionItem(id="Q4", question="Do you already have a hosting provider, or do you need assistance purchasing and configuring hosting?", related_item_id="M1", priority=4, reason="Hosting determines deployment workflow.", category="Missing Decision"),
+        ],
+    )
+    res_gem = verify_and_normalize_analysis(
+        text, raw_gem, analysis_mode="gemini", ensure_web_launch_missing=True
+    )
+    # U1+U2 merged into 1 Hidden Scope item naming both booking rules and payment provider
+    gem_bp = [u for u in res_gem.unclear if u.ambiguity_tag == "Hidden Scope Multiplier" and u.evidence_phrase == "book classes online and pay"]
+    assert len(gem_bp) == 1
+    assert "booking rules" in gem_bp[0].explanation.lower()
+    assert "payment provider" in gem_bp[0].explanation.lower()
+    # Explicit booking+payment and admin login retained in Confirmed with full verbatim phrase
+    assert any(c.evidence_phrase == "book classes online and pay" for c in res_gem.confirmed)
+    assert any(c.evidence_phrase == "simple admin login" for c in res_gem.confirmed)
+    # 15 January batch start stripped from Contradiction
+    assert not any("15 january" in u.evidence_phrase.lower() for u in res_gem.unclear if u.ambiguity_tag == "Contradiction")
+    # Hosting and domain/DNS still present in Missing on Gemini path too
+    gem_missing = [m.decision for m in res_gem.missing]
+    assert "Website hosting" in gem_missing
+    assert "Domain name and DNS" in gem_missing
+    # Hosting, admin, and contact email questions reworded cleanly
+    hosting_qs = [q for q in res_gem.questions if "hosting" in q.question.lower()]
+    assert hosting_qs
+    assert hosting_qs[0].question == "Do you already have a hosting provider, or should we recommend one?"
+    assert any(
+        q.question == "Which email address should contact-form messages go to?"
+        for q in res_gem.questions
+    )
+    assert any(
+        q.question
+        == "What should admins be able to change (timetable only, or also prices and photos), and how many admins will there be?"
+        for q in res_gem.questions
+    )
 

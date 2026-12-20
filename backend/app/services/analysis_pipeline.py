@@ -26,7 +26,32 @@ from app.utils.span_matcher import match_evidence_span, normalize_with_index_map
 
 logger = logging.getLogger(__name__)
 
-MAX_MISSING_ITEMS = 6
+MAX_MISSING_ITEMS = 5
+MAX_QUESTIONS = 11
+
+# Web/launch detection for automatic Hosting & Domain/DNS Missing Decisions
+_WEB_LAUNCH_TRIGGER_RE = re.compile(
+    r"\b(?:website|web\s+app|web\s+application|site|landing\s+page|online\s+store|"
+    r"e-?commerce|portfolio|portal|webpage|homepage|launch(?:ing|ed)?|go(?:ing)?\s+live)\b",
+    re.IGNORECASE,
+)
+_HOSTING_STATED_RE = re.compile(
+    r"\b(?:hosting|vercel|netlify|aws|cloudflare|shopify|wordpress|squarespace|"
+    r"heroku|render|digitalocean|hostinger|godaddy|bluehost)\b",
+    re.IGNORECASE,
+)
+_DOMAIN_STATED_RE = re.compile(r"\b(?:domain|dns)\b", re.IGNORECASE)
+
+# Evidence-span length/completeness guards: avoid <6-char phrases unless number/date/amount/code
+_SHORT_ALLOWED_EVIDENCE_RE = re.compile(
+    r"(?:\d|[₹$€£]|^(?:asap|ios|vue|sql|api|cms|seo|dns|aws|gcp|mvp|sla|b2b|b2c|react|clean|nice)$)",
+    re.IGNORECASE,
+)
+_LEADING_CONNECTOR_RE = re.compile(r"^(?:and|or|to|with|for|at|by|in|on)\s+", re.IGNORECASE)
+_BOOK_AND_PAY_CLAUSE_RE = re.compile(
+    r"\b(book\s+(?:[A-Za-z]+\s+){0,3}online\s+and\s+pay(?:\s+online)?)\b",
+    re.IGNORECASE,
+)
 
 # Split combined decisions joined by commas, " or ", or " and "
 _COMBINED_SPLIT_RE = re.compile(
@@ -50,6 +75,7 @@ _DOMAIN_DNS_SINGLE_RE = re.compile(
 # Valid compound noun phrases that must NEVER be fragmented on "and"
 _PROTECTED_COMPOUND_RE = re.compile(
     r"\b(?:"
+    r"pages?\s+(?:and|or)\s+sections?|"
     r"terms\s+and\s+conditions(?:\s+page)?|"
     r"content\s+and\s+photos?(?:\s+ownership|\s+creation|\s+supply|\s+delivery)?|"
     r"(?:copy|text)\s+and\s+(?:photos?|images?)(?:\s+ownership)?|"
@@ -172,7 +198,7 @@ def _canonical_missing_group(decision: str, why_it_matters: str = "") -> Optiona
         return ("functionality", "Core website functionality")
 
     # Required pages (checked AFTER copywriting/photography and legal pages like terms & conditions)
-    if re.search(r"\b(?:pages?|sitemap|navigation)\b", d_lower) and not re.search(
+    if re.search(r"\b(?:pages?|sections?|sitemap|navigation)\b", d_lower) and not re.search(
         r"\b(?:terms\s+and\s+conditions|privacy\s+policy)\b", d_lower
     ):
         return ("pages", "Required website pages")
@@ -275,13 +301,15 @@ def _split_combined_decision(decision: str) -> list[str]:
 
 
 def _missing_relevance_rank(decision: str, why_it_matters: str) -> int:
-    """Rank Missing items by impact on scoping & cost estimation (lower = higher priority)."""
+    """Rank Missing items by cap priority (lower = kept first under the 5-item cap).
+
+    Priority for web-launch projects:
+      budget (if missing) > pages > core interactive scope > hosting > domain/DNS > content ownership > maintenance.
+    """
     d_lower = decision.lower()
     haystack = f"{decision} {why_it_matters}".lower()
     if any(k in d_lower for k in ("budget", "cost range", "pricing", "spend")):
         return 0
-    if any(k in d_lower for k in ("host", "deploy", "domain", "dns")):
-        return 4
     if any(k in d_lower for k in ("page", "sitemap", "navigation", "section")):
         return 1
     if any(
@@ -310,19 +338,27 @@ def _missing_relevance_rank(decision: str, why_it_matters: str) -> int:
         )
     ):
         return 2
+    if any(k in d_lower for k in ("host", "deploy", "server")):
+        return 3
+    if any(k in d_lower for k in ("domain", "dns")):
+        return 4
     if any(
         k in haystack
-        for k in ("design", "brand", "logo", "visual", "colour", "color", "content", "copy", "photo")
+        for k in ("content", "copy", "photo", "design", "brand", "logo", "visual", "colour", "color")
     ):
-        return 3
-    return 5
+        return 5
+    if any(k in d_lower for k in ("maintenance", "ongoing support", "updates after launch")):
+        return 6
+    return 7
 
 
 def _normalize_missing_items(
     original_text: str,
     raw_missing: list[RawMissingItem],
+    *,
+    ensure_web_launch_missing: bool = False,
 ) -> tuple[list[MissingItem], dict[str, str], set[str]]:
-    """Split combined Missing items, merge semantic duplicates, ensure budget, and cap at 6.
+    """Split combined Missing items, merge semantic duplicates, ensure budget/hosting/domain, and cap at 5.
 
     Returns (missing_items, missing_id_remap, dropped_missing_ids) so questions
     referencing filtered or capped raw Missing IDs never collide with renumbered survivors.
@@ -383,6 +419,46 @@ def _normalize_missing_items(
                 "budget",
             ],
         )
+        group_to_index["budget"] = 0
+
+    # Ensure Required website pages, Website hosting & Domain name and DNS appear as Missing Decisions
+    # (one each) whenever the request mentions launching, going live, or a website and does not state them,
+    # unless the 5-item cap is already full of higher-impact items.
+    if ensure_web_launch_missing and _WEB_LAUNCH_TRIGGER_RE.search(original_text):
+        if "pages" not in group_to_index and not re.search(
+            r"\b(?:\d+-?page|pages?\s*:|home\s*,\s*about|home\s+page|about\s+page|contact\s+page|sitemap|landing\s+page)\b",
+            original_text,
+            re.IGNORECASE,
+        ):
+            group_to_index["pages"] = len(deduped)
+            deduped.append(
+                [
+                    [],
+                    "Required website pages",
+                    "Each additional page adds design, layout, and QA work, directly changing both timeline and estimate.",
+                    "pages",
+                ]
+            )
+        if "hosting" not in group_to_index and not _HOSTING_STATED_RE.search(original_text):
+            group_to_index["hosting"] = len(deduped)
+            deduped.append(
+                [
+                    [],
+                    "Website hosting",
+                    "Hosting choice changes build configuration, form-handling options, and ongoing monthly fees for the client.",
+                    "hosting",
+                ]
+            )
+        if "domain" not in group_to_index and not _DOMAIN_STATED_RE.search(original_text):
+            group_to_index["domain"] = len(deduped)
+            deduped.append(
+                [
+                    [],
+                    "Domain name and DNS",
+                    "Missing domain ownership or DNS access on launch day will prevent pointing the live site to your URL on schedule.",
+                    "domain",
+                ]
+            )
 
     indexed = list(enumerate(deduped))
     indexed.sort(
@@ -474,28 +550,35 @@ def synthesize_unclear_question_text(
     if tag == "Missing Metric":
         if any(k in combined for k in ("asap", "soon", "rush", "urgent", "quick")):
             return f'What exact calendar date do you need delivery completed by (instead of "{phrase}")?'
+        if any(k in combined for k in ("phone", "mobile", "device", "screen", "tablet", "responsive")):
+            return "Which mobile devices, screen sizes, and browsers must the site be tested on before launch?"
         if any(k in combined for k in ("fast", "performance", "speed", "load")):
             return "Do you have a specific page-load speed or traffic target the solution must meet?"
         if any(k in combined for k in ("affordable", "cheap", "budget")):
             return "What is your target budget range for this project?"
         return f'What exact number, target, or deadline defines "{phrase}"?'
     if tag == "Hidden Scope Multiplier":
+        if "admin" in combined:
+            return "What should admins be able to change (timetable only, or also prices and photos), and how many admins will there be?"
         if any(k in combined for k in ("login", "account", "auth")):
-            return "Who needs to log in (customers, staff, or admin), and what should they be able to do once signed in?"
-        if any(k in combined for k in ("payment", "checkout")):
-            return "Which payment provider and currencies do you want integrated at checkout?"
+            return "Who needs to log in (customers, staff, or admin), and what should they access?"
+        if any(k in combined for k in ("booking", "book", "appointment", "reservation")):
+            return "What booking rules are required (such as class capacity, cancellations, or calendar sync)?"
+        if any(k in combined for k in ("payment", "pay", "checkout")):
+            return "Which payment provider and payment methods (such as UPI, cards, or bank transfer) should be integrated?"
+        if any(k in combined for k in ("cms", "manage")):
+            return "Who will manage site updates, and which records do they need to edit?"
+        if "search" in combined:
+            return "What items should users be able to search and filter by?"
         return f'Which exact features should be included in "{phrase}" for this first release?'
     if tag == "Pending Dependency":
         if any(k in combined for k in ("email", "address", "contact")):
-            return "Which email address should the contact form send to?"
-        if any(k in combined for k in ("content", "text", "copy", "photo", "image")):
-            return (
-                "In what format (finished text or rough notes, and ready-to-use photos) "
-                "and by which delivery method will you send the content and photos?"
-            )
-        if any(k in combined for k in ("logo", "brand", "asset", "design")):
-            return "In what file format, delivery method, and by which date will you share those brand assets?"
-        return f'What exact details will you provide for "{phrase}", how will you send them, and when will they be ready?'
+            return "Which email address should contact-form messages go to?"
+        if "domain" in combined:
+            return "Which domain name should be used, and when will it be confirmed?"
+        if any(k in combined for k in ("logo", "brand", "photo", "image", "content", "text", "copy", "asset", "kit", "list")):
+            return f'In what format will the files mentioned in "{phrase}" be provided?'
+        return f'What exact details will be provided for "{phrase}"?'
     # Subjective Adjective
     if _VISUAL_SUBJECTIVE_RE.search(combined):
         return f'Do you have brand guidelines or 2–3 reference examples matching the "{phrase}" style you want?'
@@ -516,7 +599,7 @@ def synthesize_missing_question_text(decision: str, why_it_matters: str = "") ->
     if group_key == "design_direction":
         return "Do you have a logo, colours or brand guidelines I should follow?"
     if group_key == "hosting":
-        return "Where should the site be hosted?"
+        return "Do you already have a hosting provider, or should we recommend one?"
     if group_key == "domain":
         return "Do you already own a domain name, and who will manage its DNS?"
     if group_key == "pages":
@@ -622,11 +705,11 @@ def question_urgency_sort_key(
     """Return strict urgency ordering:
     1. Contradiction (always first)
     2. Project budget (P1 whenever budget is missing and no contradictions exist)
-    3. Items that change scope or cost (missing metrics, hidden scope multipliers, design, pages/functionality/features)
+    3. Missing Metric, Hidden Scope Multiplier, Design/Core scope
     4. Pending Dependencies
-    5. Hosting and Domain (Website hosting, then Domain name and DNS)
-    6. Other Missing Decisions
-    7. Subjective Adjectives
+    5. Pages, Hosting, Domain/DNS
+    6. Content ownership, Maintenance, Other Missing Decisions
+    7. Subjective Adjectives (subjective wording)
     8. Other
     """
     cat_lower = category.strip().lower()
@@ -638,21 +721,26 @@ def question_urgency_sort_key(
     if cat_lower in ("missing decision", "missing"):
         canonical = _canonical_missing_group(related_text, "")
         group_key = canonical[0] if canonical else None
-        if group_key == "budget" or any(k in lower_rel for k in ("budget", "cost range", "allocated budget")):
+        if group_key == "budget" or (
+            group_key is None
+            and any(k in lower_rel for k in ("budget", "cost range", "allocated budget"))
+        ):
             return (2, 0, original_index)
         if group_key in ("design_direction",):
             return (3, 2, original_index)
-        if group_key in ("pages", "functionality", "booking", "payments", "schedule", "login", "form_backend"):
+        if group_key in ("functionality", "booking", "payments", "schedule", "login", "form_backend"):
             return (3, 3, original_index)
-        if group_key in ("content_ownership",):
-            return (3, 4, original_index)
-        if group_key == "hosting" or ("host" in lower_rel and "domain" not in lower_rel):
+        if group_key == "pages":
             return (5, 0, original_index)
-        if group_key == "domain" or ("domain" in lower_rel or "dns" in lower_rel):
+        if group_key == "hosting" or ("host" in lower_rel and "domain" not in lower_rel):
             return (5, 1, original_index)
-        if _missing_relevance_rank(related_text, "") <= 3:
-            return (3, 5, original_index)
-        return (6, 0, original_index)
+        if group_key == "domain" or ("domain" in lower_rel or "dns" in lower_rel):
+            return (5, 2, original_index)
+        if group_key == "content_ownership":
+            return (6, 0, original_index)
+        if group_key == "maintenance":
+            return (6, 1, original_index)
+        return (6, 2, original_index)
 
     if cat_lower == "missing metric":
         return (3, 0, original_index)
@@ -688,6 +776,163 @@ def _find_missing_pending_promises(
     return missing
 
 
+_EXTERNAL_EVENT_DATE_RE = re.compile(
+    r"\b(?:batch|class(?:es)?|course|term|semester|event|conference|festival|workshop|season|campaign)\s+"
+    r"(?:starts?|begins?|opens?)\b",
+    re.IGNORECASE,
+)
+_DELIVERY_VERB_RE = re.compile(
+    r"\b(?:launch(?:ing|ed)?|go(?:ing)?\s+live|live\s+by|ready\s+(?:by|within|in)|"
+    r"deliver(?:ed|y)?\s+(?:by|within|in)|deadline|target(?:ing)?\s+the)\b",
+    re.IGNORECASE,
+)
+_UNREQUESTED_HOSTING_SERVICE_RE = re.compile(
+    r"\b(?:purchas(?:e|ing)|buy(?:ing)?|configur(?:e|ing)|assist(?:ance)?|"
+    r"set\s*up\s+for\s+you|manage\s+(?:the\s+)?hosting|provide\s+and\s+configure|"
+    r"help\s+(?:you\s+)?(?:set|buy|purchase|configure))\b",
+    re.IGNORECASE,
+)
+
+
+def _refine_evidence_span(original_text: str, start: int, end: int) -> tuple[int, int]:
+    """Ensure verbatim evidence spans avoid <6-char non-numeric/date fragments and bare connectors.
+
+    Always returns valid indices directly slicing `original_text`.
+    """
+    phrase = original_text[start:end]
+    # Find enclosing clause bounds
+    c_start = start
+    while c_start > 0 and original_text[c_start - 1] not in ".!?\n,;":
+        c_start -= 1
+    c_end = end
+    while c_end < len(original_text) and original_text[c_end] not in ".!?\n,;":
+        c_end += 1
+    clause = original_text[c_start:c_end]
+
+    # 1. Combined booking + payment full-phrase rule ("book classes online and pay")
+    if re.search(r"\b(?:pay|book)\b", phrase, re.IGNORECASE):
+        m_bp = _BOOK_AND_PAY_CLAUSE_RE.search(clause)
+        if m_bp:
+            bp_start = c_start + m_bp.start(1)
+            bp_end = c_start + m_bp.end(1)
+            if start < bp_end and end > bp_start:
+                return (bp_start, bp_end)
+
+    # 2. Short (<6 chars, not number/date/amount/code) or bare leading connector ("and pay")
+    needs_expand = bool(_LEADING_CONNECTOR_RE.match(phrase)) or (
+        len(phrase.strip()) < 6 and not _SHORT_ALLOWED_EVIDENCE_RE.search(phrase.strip())
+    )
+    if not needs_expand:
+        return (start, end)
+
+    # Expand left within the same clause up to 3 words (stopping before auxiliary helper verbs)
+    rel_start = start - c_start
+    rel_end = end - c_start
+    left_text = clause[:rel_start]
+    left_words = list(re.finditer(r"[A-Za-z0-9'₹$€£-]+", left_text))
+    stop_helpers = {"to", "should", "must", "will", "can", "could", "would", "be", "able", "that", "which"}
+    new_rel_start = rel_start
+    for w_match in reversed(left_words[-3:]):
+        w_low = w_match.group(0).lower()
+        if w_low in stop_helpers and (rel_end - new_rel_start) >= 6 and not _LEADING_CONNECTOR_RE.match(clause[new_rel_start:rel_end]):
+            break
+        candidate_start = w_match.start()
+        candidate = clause[candidate_start:rel_end].strip()
+        new_rel_start = candidate_start
+        if len(candidate) >= 6 and not _LEADING_CONNECTOR_RE.match(candidate):
+            break
+
+    # If still short or starts with a bare connector, expand right within the clause
+    new_rel_end = rel_end
+    if len(clause[new_rel_start:new_rel_end].strip()) < 6 or _LEADING_CONNECTOR_RE.match(
+        clause[new_rel_start:new_rel_end].strip()
+    ):
+        right_words = list(re.finditer(r"[A-Za-z0-9'₹$€£-]+", clause[rel_end:]))
+        for w_match in right_words[:2]:
+            new_rel_end = rel_end + w_match.end()
+            if len(clause[new_rel_start:new_rel_end].strip()) >= 6:
+                break
+
+    refined_start = c_start + new_rel_start
+    refined_end = c_start + new_rel_end
+    refined = original_text[refined_start:refined_end].strip(" \t\r\n.,;:")
+    if refined:
+        adj = original_text.find(refined, refined_start)
+        if adj != -1:
+            return (adj, adj + len(refined))
+    return (start, end)
+
+
+def _pending_dependency_kind(item: UnclearItem) -> str:
+    """Group Pending Dependencies of the same kind (e.g. logo + photos -> visual_assets)
+    while keeping distinct dependencies (such as recipient email address) separate."""
+    combo = f"{item.requirement} {item.evidence_phrase}".lower()
+    if any(k in combo for k in ("email", "address", "recipient")) and not any(
+        k in combo for k in ("logo", "brand", "photo", "image", "kit", "domain")
+    ):
+        return "contact_email"
+    if any(k in combo for k in ("domain", "dns")):
+        return "domain"
+    if any(k in combo for k in ("logo", "brand", "photo", "image", "picture", "asset", "kit", "media", "video", "graphic")):
+        return "visual_assets"
+    if any(k in combo for k in ("content", "copy", "text", "list", "catalog", "catalogue", "menu", "testimonial", "document")):
+        return "written_content"
+    return f"other_{item.id}"
+
+
+def _extract_pending_asset_labels(items: list[UnclearItem]) -> list[str]:
+    """Extract clean noun labels (e.g. ['the logo', 'the photos']) from Pending Dependency items."""
+    catalog = [
+        (r"\blogo\b", "the logo"),
+        (r"\bbrand\s+kit\b", "the brand kit"),
+        (r"\bbrand(?:ing)?\s+(?:assets?|guidelines?)\b", "the brand assets"),
+        (r"\bphotos?\b|\bimages?\b|\bpictures?\b", "the photos"),
+        (r"\bvideos?\b", "the videos"),
+        (r"\bproduct\s+list\b", "the product list"),
+        (r"\bcatalog(?:ue)?\b", "the catalog"),
+        (r"\btestimonials?\b", "the testimonials"),
+        (r"\bcontent\b|\bcopy\b|\btext\b", "the content"),
+    ]
+    combined = " ".join(f"{u.evidence_phrase} {u.requirement}" for u in items)
+    labels: list[str] = []
+    for pattern, label in catalog:
+        if re.search(pattern, combined, re.IGNORECASE) and label not in labels:
+            labels.append(label)
+    return labels
+
+
+def _build_merged_pending_question(items: list[UnclearItem]) -> str:
+    """Build one concise question covering all same-kind Pending Dependency items."""
+    kind = _pending_dependency_kind(items[0])
+    if kind == "contact_email":
+        return "Which email address should contact-form messages go to?"
+    if kind == "domain":
+        return "Which domain name should be used, and when will it be confirmed?"
+    labels = _extract_pending_asset_labels(items)
+    combined_ev = " ".join(u.evidence_phrase for u in items)
+    has_exact_date = bool(
+        re.search(
+            r"\b(?:\d{1,2}(?:st|nd|rd|th)?\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*|"
+            r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2})\b",
+            combined_ev,
+            re.IGNORECASE,
+        )
+    )
+    if labels:
+        if len(labels) == 1:
+            joined = labels[0]
+        elif len(labels) == 2:
+            joined = f"{labels[0]} and {labels[1]}"
+        else:
+            joined = ", ".join(labels[:-1]) + f" and {labels[-1]}"
+        if has_exact_date:
+            return f"In what format will you send {joined}?"
+        return f"In what format and by when will you send {joined}?"
+    return synthesize_unclear_question_text(
+        "Pending Dependency", items[0].evidence_phrase, items[0].requirement
+    )
+
+
 def verify_and_normalize_analysis(
     original_text: str,
     raw_output: RawAnalysisOutput,
@@ -695,6 +940,7 @@ def verify_and_normalize_analysis(
     analysis_mode: str,
     fallback_reason: Optional[str] = None,
     enforce_pending_dependencies: bool = True,
+    ensure_web_launch_missing: bool = False,
 ) -> AnalyzeResponse:
     """Verify every Confirmed and Unclear item against original_text and compute exact offsets.
 
@@ -712,6 +958,10 @@ def verify_and_normalize_analysis(
     dropped_raw_ids: set[str] = set()
     seen_raw_ids: set[str] = set()
     used_spans: list[tuple[int, int]] = []
+
+    detected_promise_spans = [
+        (p[0], p[1]) for p in detect_pending_dependency_promises(original_text)
+    ]
 
     confirmed: list[ConfirmedItem] = []
     for raw_item in raw_output.confirmed:
@@ -733,8 +983,34 @@ def verify_and_normalize_analysis(
                 dropped_raw_ids.add(raw_item.id)
             continue
 
-        start, end = span
-        used_spans.append(span)
+        start, end = _refine_evidence_span(original_text, span[0], span[1])
+        # Promise rule: a promised future input ("the address X will share", "we'll send the logo")
+        # must NEVER appear as a Confirmed requirement (it belongs in Unclear -> Pending Dependency).
+        if any(p_start <= start and end <= p_end for p_start, p_end in detected_promise_spans):
+            if raw_item.id:
+                dropped_raw_ids.add(raw_item.id)
+            continue
+
+        # Merge duplicate Confirmed items that refine to the exact same span (e.g. "book classes online" + "pay")
+        dup_idx = next(
+            (idx for idx, existing in enumerate(confirmed) if existing.start == start and existing.end == end),
+            None,
+        )
+        if dup_idx is not None:
+            existing = confirmed[dup_idx]
+            if raw_item.id:
+                id_remap[raw_item.id] = existing.id
+            if (
+                "pay" in raw_item.requirement.lower()
+                and "pay" not in existing.requirement.lower()
+                and "book" in existing.requirement.lower()
+            ):
+                confirmed[dup_idx] = existing.model_copy(
+                    update={"requirement": f"{existing.requirement.rstrip('.')} and pay"}
+                )
+            continue
+
+        used_spans.append((start, end))
         new_id = f"C{len(confirmed) + 1}"
         if raw_item.id:
             id_remap[raw_item.id] = new_id
@@ -773,8 +1049,21 @@ def verify_and_normalize_analysis(
                 dropped_raw_ids.add(raw_item.id)
             continue
 
-        start, end = span
-        unclear_spans_used.append(span)
+        start, end = _refine_evidence_span(original_text, span[0], span[1])
+
+        # Event-date guard: a business/external event date (e.g. "the batch starts on 15 January")
+        # without a website delivery verb is NOT a conflicting launch deadline.
+        ev_text = original_text[start:end]
+        if (
+            raw_item.ambiguity_tag == "Contradiction"
+            and _EXTERNAL_EVENT_DATE_RE.search(ev_text)
+            and not _DELIVERY_VERB_RE.search(ev_text)
+        ):
+            if raw_item.id:
+                dropped_raw_ids.add(raw_item.id)
+            continue
+
+        unclear_spans_used.append((start, end))
         new_id = f"U{len(unclear) + 1}"
         if raw_item.id:
             id_remap[raw_item.id] = new_id
@@ -808,16 +1097,128 @@ def verify_and_normalize_analysis(
                 )
             )
 
+    # Contradiction Exclusion Rule: a value that appears in a Contradiction
+    # (budget, date/deadline, technology, or quantity) MUST NEVER be included in Confirmed.
+    contra_items = [u for u in unclear if u.ambiguity_tag == "Contradiction"]
+    if contra_items and confirmed:
+        contra_spans = [(u.start, u.end) for u in contra_items]
+        contra_topics = {
+            topic for topic in (_contradiction_topic(u) for u in contra_items) if topic is not None
+        }
+        non_budget_price_cue = re.compile(
+            r"\b(?:per\s+(?:class|session|month|user|ticket|item)|gift\s+card|cashback|shipping|discount|coupon)\b",
+            re.IGNORECASE,
+        )
+
+        def _conflicts_with_contradiction(c: ConfirmedItem) -> bool:
+            # Direct overlap with any Contradiction span
+            if any(c.start < u_end and c.end > u_start for u_start, u_end in contra_spans):
+                return True
+            combo = f"{c.requirement} {c.evidence_phrase}".lower()
+            if "budget" in contra_topics:
+                if (
+                    re.search(
+                        r"(?:₹|\$|€|£|\b(?:budget|rs\.?|inr|usd|eur|gbp|lakh|lakhs|lac|crore|crores)\b)",
+                        combo,
+                    )
+                    and not non_budget_price_cue.search(combo)
+                ):
+                    return True
+            if "timeline" in contra_topics:
+                if re.search(
+                    r"\b(?:launch(?:\s+date)?|deadline|ready\s+(?:by|within)|go\s+live|"
+                    r"deliver(?:y|ed)?\s+(?:by|within|in)|timeline|the\s+\d{1,2}(?:st|nd|rd|th)|"
+                    r"\d+\s+(?:days?|weeks?|months?))\b",
+                    combo,
+                ) and not re.search(r"\b(?:build\s+a\s+(?:new\s+)?website|contact\s+form)\b", combo):
+                    return True
+            if "page_count" in contra_topics and re.search(r"\b\d{1,3}\s*-?\s*pages?\b", combo):
+                return True
+            if "technology" in contra_topics:
+                contra_tech_tokens = set(
+                    re.findall(
+                        r"\b(?:react|wordpress|vue|angular|next\.?js|shopify|webflow|django|flask|node|ios|android|flutter)\b",
+                        " ".join(f"{u.evidence_phrase} {u.requirement}" for u in contra_items).lower(),
+                    )
+                )
+                if any(re.search(rf"\b{re.escape(tok)}\b", combo) for tok in contra_tech_tokens):
+                    return True
+            return False
+
+        kept_confirmed: list[ConfirmedItem] = []
+        old_to_new_c: dict[str, str] = {}
+        removed_c_ids: set[str] = set()
+        for c in confirmed:
+            if _conflicts_with_contradiction(c):
+                removed_c_ids.add(c.id)
+                continue
+            new_cid = f"C{len(kept_confirmed) + 1}"
+            old_to_new_c[c.id] = new_cid
+            kept_confirmed.append(c.model_copy(update={"id": new_cid}))
+
+        if removed_c_ids:
+            # Update id_remap & dropped_raw_ids for any removed Confirmed items
+            for raw_k, mapped_v in list(id_remap.items()):
+                if mapped_v in removed_c_ids:
+                    del id_remap[raw_k]
+                    dropped_raw_ids.add(raw_k)
+                elif mapped_v in old_to_new_c:
+                    id_remap[raw_k] = old_to_new_c[mapped_v]
+            confirmed = kept_confirmed
+
+    # Preserve explicit requirements in Confirmed even when they also produce a Hidden Scope Multiplier
+    # (e.g. "book classes online and pay", "simple admin login") using the full verbatim phrase as evidence.
+    if ensure_web_launch_missing:
+        contra_or_pending_spans = [
+            (u.start, u.end)
+            for u in unclear
+            if u.ambiguity_tag in ("Contradiction", "Pending Dependency")
+        ]
+        for u in unclear:
+            if u.ambiguity_tag != "Hidden Scope Multiplier":
+                continue
+            if any(c.start < u.end and c.end > u.start for c in confirmed):
+                continue
+            if any(u.start < e and u.end > s for s, e in contra_or_pending_spans):
+                continue
+            # Inspect enclosing clause for negation or tentative wording
+            c_left = u.start
+            while c_left > 0 and original_text[c_left - 1] not in ".!?\n;":
+                c_left -= 1
+            clause_prefix = original_text[c_left : u.start].lower()
+            if re.search(
+                r"\b(?:do\s+not|don't|dont|no|without|skip|maybe|might|optional|if\s+possible|nice\s+to\s+have|later\s+phase)\b",
+                clause_prefix,
+            ):
+                continue
+            ev = original_text[u.start : u.end]
+            ev_low = ev.lower()
+            if "book" in ev_low and "pay" in ev_low:
+                c_req = f"Students should be able to {ev}" if "students" in clause_prefix else _smart_capitalize(ev)
+            else:
+                c_req = _smart_capitalize(ev)
+            confirmed.append(
+                ConfirmedItem(
+                    id=f"C{len(confirmed) + 1}",
+                    requirement=c_req,
+                    evidence_phrase=ev,
+                    start=u.start,
+                    end=u.end,
+                    approved=False,
+                )
+            )
+
     visual_subjective_ids = [u.id for u in unclear if _is_visual_subjective(u)]
 
     for raw_m in raw_output.missing:
         if raw_m.id:
             seen_raw_ids.add(raw_m.id)
 
-    # Normalize Missing items: protect compound phrases, deduplicate, check INR/global budget, max 6
+    # Normalize Missing items: protect compound phrases, deduplicate, ensure budget/hosting/domain, max 5
     missing, missing_id_remap, dropped_missing_ids = _normalize_missing_items(
         original_text,
         raw_output.missing,
+        ensure_web_launch_missing=ensure_web_launch_missing,
     )
     id_remap.update(missing_id_remap)
     dropped_raw_ids.update(dropped_missing_ids)
@@ -831,13 +1232,18 @@ def verify_and_normalize_analysis(
     missing_by_id = {item.id: item for item in missing}
 
     # Pre-compute grouping maps so a single consolidated question resolves paired
-    # contradictions or grouped visual/aesthetic items without spawning duplicates.
+    # contradictions, same-kind pending dependencies, or grouped visual/aesthetic items
+    # without spawning duplicates.
     contradiction_groups: dict[str, list[str]] = {}
+    pending_kind_groups: dict[str, list[str]] = {}
     for u in unclear:
         if u.ambiguity_tag == "Contradiction":
             topic = _contradiction_topic(u)
             if topic is not None:
                 contradiction_groups.setdefault(topic, []).append(u.id)
+        elif u.ambiguity_tag == "Pending Dependency":
+            p_kind = _pending_dependency_kind(u)
+            pending_kind_groups.setdefault(p_kind, []).append(u.id)
 
     design_missing_ids = [
         m.id
@@ -860,6 +1266,12 @@ def verify_and_normalize_analysis(
                     topic = _contradiction_topic(u)
                     if topic is not None:
                         for peer_id in contradiction_groups.get(topic, []):
+                            if peer_id not in expanded:
+                                expanded.append(peer_id)
+                elif u.ambiguity_tag == "Pending Dependency":
+                    p_kind = _pending_dependency_kind(u)
+                    if len(pending_kind_groups.get(p_kind, [])) > 1:
+                        for peer_id in pending_kind_groups[p_kind]:
                             if peer_id not in expanded:
                                 expanded.append(peer_id)
                 elif _is_visual_subjective(u) and len(aesthetic_group_ids) > 1:
@@ -898,9 +1310,45 @@ def verify_and_normalize_analysis(
             # All referenced items were dropped/pruned -> remove orphaned question
             continue
 
+        # If Gemini emitted an unlinked question (empty related_item_id/ids), match it to its
+        # corresponding Missing item by canonical topic; if still unlinked, drop it so we never
+        # spawn unlinked duplicates alongside synthesized linked questions.
+        if not mapped_links:
+            q_canon = _canonical_missing_group(raw_q.question, raw_q.reason)
+            if q_canon is not None:
+                for m_cand in missing:
+                    m_canon = _canonical_missing_group(m_cand.decision, m_cand.why_it_matters)
+                    if m_canon and m_canon[0] == q_canon[0] and m_cand.id not in covered_ids:
+                        mapped_links = [m_cand.id]
+                        break
+            if not mapped_links:
+                continue
+
         # Skip if every item this question covers is already resolved by an earlier consolidated question
         if mapped_links and all(lid in covered_ids for lid in mapped_links):
             continue
+
+        # Never allow a single Missing Decision question to swallow unrelated Missing items
+        # (e.g. a Domain question claiming to cover Content ownership and Maintenance).
+        missing_links = [lid for lid in mapped_links if lid in missing_by_id]
+        if len(missing_links) > 1:
+            mapped_links = [
+                lid for lid in mapped_links if lid not in missing_by_id or lid == missing_links[0]
+            ]
+
+        # Never bundle DIFFERENT Pending Dependency kinds (e.g. contact email + visual assets)
+        # into one question; same-kind promises (e.g. logo + photos) DO merge cleanly.
+        pending_links = [
+            lid
+            for lid in mapped_links
+            if lid in unclear_by_id and unclear_by_id[lid].ambiguity_tag == "Pending Dependency"
+        ]
+        if len(pending_links) > 1:
+            distinct_pending_kinds = {
+                _pending_dependency_kind(unclear_by_id[lid]) for lid in pending_links
+            }
+            if len(distinct_pending_kinds) > 1:
+                continue
 
         expanded_links = (
             [eid for eid in _expand_group_ids(mapped_links) if eid in valid_ids]
@@ -924,15 +1372,37 @@ def verify_and_normalize_analysis(
                 q_text = synthesize_unclear_question_text(
                     u_item.ambiguity_tag, u_item.evidence_phrase, u_item.requirement
                 )
+            elif u_item.ambiguity_tag == "Pending Dependency":
+                p_kind_single = _pending_dependency_kind(u_item)
+                if p_kind_single == "contact_email":
+                    q_text = "Which email address should contact-form messages go to?"
+                else:
+                    # If a single-asset raw question was expanded to cover sibling same-kind assets
+                    # (e.g. logo + photos), ensure the merged question names ALL assets in the group.
+                    group_items = [
+                        unclear_by_id[lid]
+                        for lid in expanded_links
+                        if lid in unclear_by_id and unclear_by_id[lid].ambiguity_tag == "Pending Dependency"
+                    ]
+                    if len(group_items) > 1:
+                        expected_labels = _extract_pending_asset_labels(group_items)
+                        q_low = q_text.lower()
+                        if any(lbl.removeprefix("the ") not in q_low for lbl in expected_labels):
+                            q_text = _build_merged_pending_question(group_items)
+            elif u_item.ambiguity_tag == "Hidden Scope Multiplier" and "admin" in topic_for_reason.lower():
+                q_text = "What should admins be able to change (timetable only, or also prices and photos), and how many admins will there be?"
         elif primary_id and primary_id in missing_by_id:
             m_item = missing_by_id[primary_id]
             category = "Missing Decision"
             topic_for_reason = f"{m_item.decision} {m_item.why_it_matters}"
             fallback_expl = m_item.why_it_matters
+            m_canon = _canonical_missing_group(m_item.decision, m_item.why_it_matters)
             if _TEMPLATE_QUESTION_RE.search(q_text):
                 q_text = synthesize_missing_question_text(
                     m_item.decision, m_item.why_it_matters
                 )
+            elif m_canon and m_canon[0] == "hosting" and _UNREQUESTED_HOSTING_SERVICE_RE.search(q_text):
+                q_text = "Do you already have a hosting provider, or should we recommend one?"
 
         if _is_weak_reason(q_reason):
             q_reason = synthesize_impact_reason(category, topic_for_reason, fallback_expl)
@@ -1024,6 +1494,43 @@ def verify_and_normalize_analysis(
             )
             continue
 
+        if u_item.ambiguity_tag == "Pending Dependency":
+            p_kind = _pending_dependency_kind(u_item)
+            peer_ids = pending_kind_groups.get(p_kind, [u_item.id])
+            group_ids = [uid for uid in peer_ids if uid not in covered_ids]
+            if not group_ids:
+                continue
+            group_items = [unclear_by_id[uid] for uid in group_ids]
+            q_text = (
+                _build_merged_pending_question(group_items)
+                if len(group_items) > 1 or p_kind in ("visual_assets", "written_content")
+                else synthesize_unclear_question_text(
+                    u_item.ambiguity_tag, u_item.evidence_phrase, u_item.requirement
+                )
+            )
+            u_reason = (
+                synthesize_impact_reason(
+                    u_item.ambiguity_tag,
+                    " ".join(f"{it.requirement} {it.evidence_phrase}" for it in group_items),
+                    u_item.explanation,
+                )
+                if _is_weak_reason(u_item.explanation)
+                else u_item.explanation
+            )
+            covered_ids.update(group_ids)
+            normalized_questions.append(
+                ClarificationQuestion(
+                    id="Q_TMP",
+                    question=q_text,
+                    related_item_id=group_ids[0],
+                    related_item_ids=group_ids,
+                    priority=1,
+                    reason=u_reason,
+                    category="Pending Dependency",
+                )
+            )
+            continue
+
         u_reason = (
             synthesize_impact_reason(
                 u_item.ambiguity_tag,
@@ -1083,7 +1590,7 @@ def verify_and_normalize_analysis(
         related_text = q.question
         if q.related_item_id and q.related_item_id in missing_by_id:
             m = missing_by_id[q.related_item_id]
-            related_text = f"{m.decision} {m.why_it_matters}"
+            related_text = m.decision
         elif q.related_item_id and q.related_item_id in unclear_by_id:
             u = unclear_by_id[q.related_item_id]
             related_text = f"{u.requirement} {u.evidence_phrase}"
@@ -1095,6 +1602,277 @@ def verify_and_normalize_analysis(
         q.model_copy(update={"id": f"Q{idx}", "priority": idx})
         for idx, (_, q) in enumerate(indexed_questions, start=1)
     ]
+
+    # Enforce maximum 9 questions gracefully:
+    # Step A: drop lowest-cap-priority Missing Decision items (rank > 4: content ownership, maintenance, other)
+    #         BEFORE ever touching pages (1), hosting (3), or domain/DNS (4).
+    # Step B: if still > 9, consolidate split Missing Metric questions (naming all topics, e.g. speed + phones)
+    #         and same-evidence Hidden Scope Multiplier questions (e.g. booking + payment on "book classes online and pay")
+    #         so high-priority web-launch Missing decisions (pages, hosting, domain/DNS) survive cleanly.
+    # Step C: if still > 9, trim remaining Missing items from highest cap rank down (never Budget or Contradictions).
+    if len(sorted_questions) > MAX_QUESTIONS:
+        dropped_m_ids: set[str] = set()
+        kept_qs = list(sorted_questions)
+
+        def _missing_cap_rank_for_q(q: ClarificationQuestion) -> Optional[int]:
+            if (
+                q.category != "Missing Decision"
+                or q.related_item_id not in missing_by_id
+                or not all(rid in missing_by_id for rid in (q.related_item_ids or [q.related_item_id]))
+            ):
+                return None
+            m = missing_by_id[q.related_item_id]
+            return _missing_relevance_rank(m.decision, m.why_it_matters)
+
+        # Step A: trim low-cap Missing items (rank > 4, highest rank first)
+        while len(kept_qs) > MAX_QUESTIONS:
+            candidates = [
+                (rank, idx)
+                for idx, q in enumerate(kept_qs)
+                for rank in [_missing_cap_rank_for_q(q)]
+                if rank is not None and rank > 4
+            ]
+            if not candidates:
+                break
+            candidates.sort(key=lambda pair: (pair[0], pair[1]), reverse=True)
+            _, drop_idx = candidates[0]
+            q_drop = kept_qs.pop(drop_idx)
+            dropped_m_ids.update(q_drop.related_item_ids or [q_drop.related_item_id])
+
+        # Step B1: consolidate multiple separate Missing Metric questions into one question naming all topics
+        if len(kept_qs) > MAX_QUESTIONS:
+            metric_indices = [
+                idx for idx, q in enumerate(kept_qs) if q.category == "Missing Metric"
+            ]
+            if len(metric_indices) >= 2:
+                first_idx = metric_indices[0]
+                metric_qs = [kept_qs[i] for i in metric_indices]
+                all_metric_ids: list[str] = []
+                for mq in metric_qs:
+                    for rid in (mq.related_item_ids or ([mq.related_item_id] if mq.related_item_id else [])):
+                        if rid and rid not in all_metric_ids:
+                            all_metric_ids.append(rid)
+                combined_m_text = " ".join(
+                    f"{unclear_by_id[rid].evidence_phrase} {unclear_by_id[rid].requirement}"
+                    for rid in all_metric_ids
+                    if rid in unclear_by_id
+                ).lower()
+                parts_needed: list[str] = []
+                if any(k in combined_m_text for k in ("fast", "speed", "performance", "load")):
+                    parts_needed.append("target page load time")
+                if any(k in combined_m_text for k in ("phone", "mobile", "device", "screen")):
+                    parts_needed.append("target mobile devices and screen sizes")
+                if any(k in combined_m_text for k in ("asap", "soon", "rush", "urgent", "deadline")):
+                    parts_needed.append("exact target launch date")
+                if len(parts_needed) >= 2:
+                    joined_topics = " and ".join(parts_needed)
+                    merged_q_text = f"What specific {joined_topics} must the site meet before launch?"
+                else:
+                    phrases_list = [
+                        f'"{unclear_by_id[rid].evidence_phrase}"'
+                        for rid in all_metric_ids
+                        if rid in unclear_by_id
+                    ]
+                    merged_q_text = f"What measurable targets define {' and '.join(phrases_list)}?"
+                merged_reason = (
+                    "Without concrete performance and device targets, optimization and QA sign-off cannot be scoped or verified."
+                )
+                kept_qs[first_idx] = kept_qs[first_idx].model_copy(
+                    update={
+                        "question": merged_q_text,
+                        "related_item_id": all_metric_ids[0] if all_metric_ids else kept_qs[first_idx].related_item_id,
+                        "related_item_ids": all_metric_ids,
+                        "reason": merged_reason,
+                    }
+                )
+                for drop_i in reversed(metric_indices[1:]):
+                    kept_qs.pop(drop_i)
+
+        # Step B2: consolidate Hidden Scope Multiplier questions sharing the same verbatim evidence phrase
+        if len(kept_qs) > MAX_QUESTIONS:
+            span_to_hs_indices: dict[tuple[int, int], list[int]] = {}
+            for idx, q in enumerate(kept_qs):
+                if q.category != "Hidden Scope Multiplier" or not q.related_item_id:
+                    continue
+                u = unclear_by_id.get(q.related_item_id)
+                if u is not None:
+                    span_to_hs_indices.setdefault((u.start, u.end), []).append(idx)
+            indices_to_pop: list[int] = []
+            for _span, hs_indices in span_to_hs_indices.items():
+                if len(hs_indices) < 2 or len(kept_qs) - len(indices_to_pop) <= MAX_QUESTIONS:
+                    continue
+                first_idx = hs_indices[0]
+                all_hs_ids: list[str] = []
+                for h_i in hs_indices:
+                    hq = kept_qs[h_i]
+                    for rid in (hq.related_item_ids or ([hq.related_item_id] if hq.related_item_id else [])):
+                        if rid and rid not in all_hs_ids:
+                            all_hs_ids.append(rid)
+                combo_hs = " ".join(
+                    f"{unclear_by_id[rid].requirement} {unclear_by_id[rid].evidence_phrase}"
+                    for rid in all_hs_ids
+                    if rid in unclear_by_id
+                ).lower()
+                if "book" in combo_hs and "pay" in combo_hs:
+                    merged_hs_q = (
+                        "What booking rules (capacity, cancellations) and payment provider/methods "
+                        "(such as UPI or cards) are required?"
+                    )
+                    merged_hs_reason = (
+                        "Undefined booking workflows and payment gateway requirements directly change backend architecture, "
+                        "compliance work, and total cost."
+                    )
+                else:
+                    merged_hs_q = kept_qs[first_idx].question
+                    merged_hs_reason = kept_qs[first_idx].reason
+                kept_qs[first_idx] = kept_qs[first_idx].model_copy(
+                    update={
+                        "question": merged_hs_q,
+                        "related_item_id": all_hs_ids[0] if all_hs_ids else kept_qs[first_idx].related_item_id,
+                        "related_item_ids": all_hs_ids,
+                        "reason": merged_hs_reason,
+                    }
+                )
+                indices_to_pop.extend(hs_indices[1:])
+            for drop_i in sorted(set(indices_to_pop), reverse=True):
+                kept_qs.pop(drop_i)
+
+        # Step C: never trim hosting or domain/DNS before subjective-wording or pending-dependency questions.
+        while len(kept_qs) > MAX_QUESTIONS:
+            subj_idx = next(
+                (i for i in range(len(kept_qs) - 1, -1, -1) if kept_qs[i].category == "Subjective Adjective"),
+                None,
+            )
+            if subj_idx is not None:
+                kept_qs.pop(subj_idx)
+                continue
+            pend_idx = next(
+                (i for i in range(len(kept_qs) - 1, -1, -1) if kept_qs[i].category == "Pending Dependency"),
+                None,
+            )
+            if pend_idx is not None:
+                kept_qs.pop(pend_idx)
+                continue
+            candidates = [
+                (rank, idx)
+                for idx, q in enumerate(kept_qs)
+                for rank in [_missing_cap_rank_for_q(q)]
+                if rank is not None and rank > 0
+            ]
+            if not candidates:
+                break
+            candidates.sort(key=lambda pair: (pair[0], pair[1]), reverse=True)
+            _, drop_idx = candidates[0]
+            q_drop = kept_qs.pop(drop_idx)
+            dropped_m_ids.update(q_drop.related_item_ids or [q_drop.related_item_id])
+
+        surviving_missing: list[MissingItem] = []
+        m_renumber: dict[str, str] = {}
+        for m in missing:
+            if m.id in dropped_m_ids:
+                continue
+            new_mid = f"M{len(surviving_missing) + 1}"
+            m_renumber[m.id] = new_mid
+            surviving_missing.append(m.model_copy(update={"id": new_mid}))
+        missing = surviving_missing
+
+        remapped_qs: list[ClarificationQuestion] = []
+        for idx, q in enumerate(kept_qs, start=1):
+            new_links = [
+                m_renumber.get(rid, rid)
+                for rid in q.related_item_ids
+                if rid not in dropped_m_ids
+            ]
+            new_primary = (
+                m_renumber.get(q.related_item_id, q.related_item_id)
+                if q.related_item_id and q.related_item_id not in dropped_m_ids
+                else (new_links[0] if new_links else None)
+            )
+            remapped_qs.append(
+                q.model_copy(
+                    update={
+                        "id": f"Q{idx}",
+                        "priority": idx,
+                        "related_item_id": new_primary,
+                        "related_item_ids": new_links,
+                    }
+                )
+            )
+        sorted_questions = remapped_qs
+
+    # Merge Hidden Scope Multiplier items that share BOTH the exact same evidence span
+    # and the exact same linked question into ONE item whose explanation names both topics.
+    q_by_unclear_id: dict[str, set[str]] = {}
+    for q in sorted_questions:
+        for rid in (q.related_item_ids or ([q.related_item_id] if q.related_item_id else [])):
+            if rid:
+                q_by_unclear_id.setdefault(rid, set()).add(q.id)
+
+    hs_merge_buckets: dict[tuple[int, int, tuple[str, ...]], list[UnclearItem]] = {}
+    for u in unclear:
+        if u.ambiguity_tag == "Hidden Scope Multiplier":
+            q_sig = tuple(sorted(q_by_unclear_id.get(u.id, set())))
+            if q_sig:
+                hs_merge_buckets.setdefault((u.start, u.end, q_sig), []).append(u)
+
+    merge_into: dict[str, str] = {}
+    merged_updates: dict[str, UnclearItem] = {}
+    for _key, bucket in hs_merge_buckets.items():
+        if len(bucket) < 2:
+            continue
+        keeper = bucket[0]
+        all_reqs = [it.requirement for it in bucket]
+        all_expls = [it.explanation for it in bucket]
+        combined_low = " ".join(all_reqs + all_expls + [keeper.evidence_phrase]).lower()
+        if "book" in combined_low and "pay" in combined_low:
+            merged_req = "Online class booking and payment capability"
+            merged_expl = (
+                "Online booking requires unspecified booking rules (schedules, capacity, cancellations), "
+                "and payments require choosing a payment provider, supported methods, and refund rules."
+            )
+        else:
+            merged_req = " and ".join(dict.fromkeys(r.rstrip(".") for r in all_reqs))
+            merged_expl = " ".join(dict.fromkeys(e.strip() for e in all_expls if e.strip()))
+        merged_updates[keeper.id] = keeper.model_copy(
+            update={"requirement": merged_req, "explanation": merged_expl}
+        )
+        for dup in bucket[1:]:
+            merge_into[dup.id] = keeper.id
+
+    if merge_into:
+        new_unclear: list[UnclearItem] = []
+        u_renumber: dict[str, str] = {}
+        for u in unclear:
+            if u.id in merge_into:
+                continue
+            item = merged_updates.get(u.id, u)
+            new_uid = f"U{len(new_unclear) + 1}"
+            u_renumber[u.id] = new_uid
+            new_unclear.append(item.model_copy(update={"id": new_uid}))
+        for dup_id, keeper_id in merge_into.items():
+            u_renumber[dup_id] = u_renumber[keeper_id]
+        unclear = new_unclear
+
+        updated_qs: list[ClarificationQuestion] = []
+        for q in sorted_questions:
+            remapped_links: list[str] = []
+            for rid in (q.related_item_ids or ([q.related_item_id] if q.related_item_id else [])):
+                mapped = u_renumber.get(rid, rid)
+                if mapped not in remapped_links:
+                    remapped_links.append(mapped)
+            new_primary = (
+                u_renumber.get(q.related_item_id, q.related_item_id)
+                if q.related_item_id
+                else None
+            )
+            if new_primary is None and remapped_links:
+                new_primary = remapped_links[0]
+            updated_qs.append(
+                q.model_copy(
+                    update={"related_item_id": new_primary, "related_item_ids": remapped_links}
+                )
+            )
+        sorted_questions = updated_qs
 
     return AnalyzeResponse(
         original_text=original_text,
@@ -1160,4 +1938,5 @@ def run_analysis_pipeline(text: str, settings: Settings) -> AnalyzeResponse:
         analysis_mode=analysis_mode,
         fallback_reason=fallback_reason,
         enforce_pending_dependencies=True,
+        ensure_web_launch_missing=True,
     )

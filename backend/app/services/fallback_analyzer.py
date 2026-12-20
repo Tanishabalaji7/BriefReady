@@ -29,6 +29,15 @@ from app.utils.budget_detector import (
 HIDDEN_SCOPE_PATTERNS: list[tuple[re.Pattern[str], str, str, str]] = [
     (
         re.compile(
+            r"\b(?:simple|basic|quick|easy)?\s*admin\s+login\b",
+            re.IGNORECASE,
+        ),
+        "Admin login capability",
+        "An admin login implies authentication security, password reset, roles, and content editing interfaces.",
+        "What should admins be able to change (timetable only, or also prices and photos), and how many admins will there be?",
+    ),
+    (
+        re.compile(
             r"\b(?:simple|basic|quick|easy)?\s*login\s+system\b|\b(?:simple|basic)\s+login\b|\blogin\b",
             re.IGNORECASE,
         ),
@@ -43,22 +52,35 @@ HIDDEN_SCOPE_PATTERNS: list[tuple[re.Pattern[str], str, str, str]] = [
         "What actions should users be able to perform inside their accounts?",
     ),
     (
-        re.compile(r"\b(?:simple|basic)?\s*(?:payment|payments|checkout|stripe|paypal|razorpay)\b", re.IGNORECASE),
-        "Payment / checkout integration",
-        "Online payments require gateway setup, taxes/shipping rules, receipts, refund workflows, and security compliance.",
-        "Which payment provider, currencies, and checkout features (such as taxes, discounts, or invoices) are required?",
+        re.compile(
+            r"\b(?:book\s+(?:[A-Za-z]+\s+){0,2}online(?:\s+and\s+pay)?|"
+            r"booking\s+system|online\s+booking|appointment\s+scheduling|reservations?)\b",
+            re.IGNORECASE,
+        ),
+        "Booking capability",
+        "Booking involves class capacity, calendar availability, confirmations, cancellations, and waitlists.",
+        "What booking rules are required (such as class capacity, cancellations, or calendar sync)?",
+    ),
+    (
+        re.compile(
+            r"\b(?:simple|basic)?\s*(?:online\s+payments?|payments?|checkout|stripe|paypal|razorpay)\b",
+            re.IGNORECASE,
+        ),
+        "Payment integration",
+        "Payments require gateway selection, supported payment methods, receipts, refund rules, and security compliance.",
+        "Which payment provider and payment methods (such as UPI, cards, or bank transfer) should be integrated?",
     ),
     (
         re.compile(r"\b(?:simple|basic)?\s*(?:admin\s+panel|admin\s+dashboard|cms|content\s+management)\b", re.IGNORECASE),
         "Admin panel / content management capability",
         "An admin interface can range from basic text edits to full role-based CRUD, permissions, and audit logs.",
-        "What content or records should administrators be able to create, edit, or delete?",
+        "What should admins be able to change (timetable only, or also prices and photos), and how many admins will there be?",
     ),
     (
-        re.compile(r"\b(?:booking\s+system|online\s+booking|appointment\s+scheduling|reservations?)\b", re.IGNORECASE),
-        "Booking / scheduling system",
-        "Booking involves calendar availability, time zones, confirmations, cancellations, and potential deposits.",
-        "What booking rules are required (calendar sync, time slots, reminders, cancellations, or deposits)?",
+        re.compile(r"\b(?:search\s+(?:bar|feature|functionality|classes|products|filter)|site\s+search)\b", re.IGNORECASE),
+        "Search capability",
+        "Search scope varies from simple client-side filtering to indexed multi-field search.",
+        "What content or items should visitors be able to search and filter by?",
     ),
     (
         re.compile(r"\b(?:live\s+chat|chat\s+feature|messaging\s+system)\b", re.IGNORECASE),
@@ -101,7 +123,7 @@ HIDDEN_SCOPE_PATTERNS: list[tuple[re.Pattern[str], str, str, str]] = [
 # Adjacent aesthetic subjective adjectives grouped as ONE clean phrase (e.g. "modern, clean and professional")
 _VISUAL_ADJ_WORD = (
     r"(?:modern|clean|professional|beautiful|stunning|attractive|gorgeous|"
-    r"polished|elegant|sleek|minimalist)"
+    r"polished|elegant|sleek|minimalist|energetic|premium|vibrant)"
 )
 _GROUPED_VISUAL_ADJ_RE = re.compile(
     rf"\b{_VISUAL_ADJ_WORD}(?:(?:\s*,\s*|\s+and\s+){_VISUAL_ADJ_WORD})+\b",
@@ -173,6 +195,16 @@ MISSING_METRIC_PATTERNS: list[tuple[re.Pattern[str], str, str, str]] = [
         "Could you provide a specific target completion date or acceptable timeframe in weeks?",
     ),
     (
+        re.compile(
+            r"\b(?:works?\s+(?:well|great|smoothly|properly|perfectly)\s+on\s+(?:phones?|mobile(?:\s+devices?)?)|"
+            r"looks?\s+(?:good|great)\s+on\s+(?:phones?|mobile)|mobile[- ]?friendly)\b",
+            re.IGNORECASE,
+        ),
+        "Unquantified phone / mobile support requirement",
+        "Vague mobile phrasing does not specify target devices, screen widths, or browser testing scope.",
+        "Which mobile devices, screen sizes, and browsers must the site be tested on before launch?",
+    ),
+    (
         re.compile(r"\bhigh\s+performance\b|\bloads?\s+fast\b|\bfast\b|\blightweight\b", re.IGNORECASE),
         "Unquantified performance requirement",
         "Performance goals require measurable targets (e.g., page load time, Lighthouse score, or concurrent users).",
@@ -212,6 +244,7 @@ _SPECIFIC_DATE_TOKEN_RE = re.compile(
     rf"\d{{1,2}}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:{_MONTH_NAMES})\.?(?:,?\s*20\d{{2}})?|"
     rf"(?:{_MONTH_NAMES})\.?\s+\d{{1,2}}(?:st|nd|rd|th)?(?:,?\s*20\d{{2}})?|"
     rf"(?:in|by|on)\s+(?:{_MONTH_NAMES})\.?(?!\s+\d{{1,2}})\b|"
+    rf"the\s+\d{{1,2}}(?:st|nd|rd|th)|"
     rf"\d{{4}}-\d{{2}}-\d{{2}}|"
     rf"\d{{1,2}}/\d{{1,2}}(?:/\d{{2,4}})?)\b",
     re.IGNORECASE,
@@ -223,8 +256,8 @@ _TIMELINE_CLAUSE_RE = re.compile(
     re.IGNORECASE,
 )
 
-_SENTENCE_SPLIT_RE = re.compile(r"[^.!?\n;]+")
-_SUBCLAUSE_SPLIT_RE = re.compile(r",\s+(?:and|but|while|whereas)\s+", re.IGNORECASE)
+_SENTENCE_SPLIT_RE = re.compile(r"[^.!?\n;/]+")
+_SUBCLAUSE_SPLIT_RE = re.compile(r"(?:,\s+(?:and|but|so|while|whereas)\s+|\s+so\s+)", re.IGNORECASE)
 
 _CLIENT_ASSET_MILESTONE_RE = re.compile(
     r"\b(?:send|provide|share|supply|email|forward)\s+(?:the\s+|our\s+|my\s+|all\s+)?"
@@ -239,6 +272,11 @@ _STAGING_MILESTONE_RE = re.compile(
     r"\b(?:beta|staging|test(?:ing)?|qa|soft\s+launch|preview|demo\s+version)\b",
     re.IGNORECASE,
 )
+_EXTERNAL_EVENT_MILESTONE_RE = re.compile(
+    r"\b(?:batch|class(?:es)?|course|term|semester|event|conference|festival|workshop|season|campaign)\s+"
+    r"(?:starts?|begins?|opens?)\b",
+    re.IGNORECASE,
+)
 
 
 def _date_milestone_bucket(clause: str) -> str:
@@ -249,11 +287,17 @@ def _date_milestone_bucket(clause: str) -> str:
         return "design_milestone"
     if _STAGING_MILESTONE_RE.search(clause):
         return "staging_milestone"
+    if _EXTERNAL_EVENT_MILESTONE_RE.search(clause) and not re.search(
+        r"\b(?:launch|go\s+live|live\s+by|deliver|ready|deadline|target)\b",
+        clause,
+        re.IGNORECASE,
+    ):
+        return "external_event"
     return "launch_delivery"
 
 _WEB_PROJECT_RE = re.compile(
     r"\b(?:website|web\s+app|web\s+application|site|landing\s+page|online\s+store|"
-    r"e-?commerce|portfolio|portal|webpage|homepage)\b",
+    r"e-?commerce|portfolio|portal|webpage|homepage|launch(?:ing|ed)?|go(?:ing)?\s+live)\b",
     re.IGNORECASE,
 )
 
@@ -277,7 +321,7 @@ def _overlaps_any(start: int, end: int, spans: list[tuple[int, int]]) -> bool:
 
 
 def _clean_phrase(raw: str) -> str:
-    return raw.strip(" \t\r\n.,;:!?\"'")
+    return raw.strip(" \t\r\n.,;:!?\"'/")
 
 
 def _extract_contradiction_groups(text: str) -> list[_ContradictionGroup]:
@@ -309,7 +353,11 @@ def _extract_contradiction_groups(text: str) -> list[_ContradictionGroup]:
 
             for token_match in _SPECIFIC_DATE_TOKEN_RE.finditer(clause):
                 raw_tok = token_match.group(0)
-                if re.fullmatch(r"\d+\s+(?:days?|weeks?|months?)", raw_tok, re.IGNORECASE):
+                if re.fullmatch(
+                    r"\d+\s+(?:days?|weeks?|months?)|the\s+\d{1,2}(?:st|nd|rd|th)",
+                    raw_tok,
+                    re.IGNORECASE,
+                ):
                     if not _TIMELINE_CLAUSE_RE.search(clause):
                         continue
                 norm_token = re.sub(r"\s+", " ", raw_tok.strip().lower())
@@ -546,9 +594,9 @@ def _extract_confirmed_items(text: str, unclear_spans: list[tuple[int, int]]) ->
     # "I run a small yoga studio and need a new website", "We do not need a website, we need a mobile app."
     if not has_website_deliverable:
         high_level_re = re.compile(
-            r"\b(?:(?:I|we)\s+(?:run\s+(?:a|an|the)?\s*(?P<biz>[A-Za-z0-9\s&-]{2,35}?)\s+and\s+)?)?"
+            r"\b(?:(?:I|we)\s+(?:run\s+(?:a|an|the)?\s*(?P<biz>[A-Za-z0-9\s&-]{2,45}?)\s+and\s+)?)?"
             r"(?P<verb>need|want|require|build|create|develop|rebuild|redesign|replace|looking\s+for)\s+(?:a|an|the)?\s*"
-            r"(?:(?:modern|clean|professional|beautiful|sleek|simple|fast|attractive|nice|great)\s+)*"
+            r"(?:(?:modern|clean|professional|beautiful|sleek|simple|fast|attractive|nice|great|proper|energetic|premium)\s+)*"
             r"(?P<deliv>(?:new\s+)?(?:website|web\s+app|web\s+application|landing\s+page|online\s+store|portfolio|portal|dashboard|mobile\s+app))\b",
             re.IGNORECASE,
         )
@@ -594,7 +642,7 @@ def _extract_confirmed_items(text: str, unclear_spans: list[tuple[int, int]]) ->
 
     # Pattern 3: Explicit feature/section inclusion
     explicit_action_re = re.compile(
-        r"\b((?:show|display|list|showcase|feature|include|have)\s+(?:our|my|the|a)?\s*"
+        r"\b((?:show|display|list|showcase|feature|include|have|add)\s+(?:our|my|the|a)?\s*"
         r"(?:[A-Za-z0-9&-]+\s+){0,4}(?:products?|menu|services?|portfolio|gallery|contact\s+form|"
         r"hours|location|pricing|team|testimonials|catalog|photos?|images?))\b",
         re.IGNORECASE,
@@ -631,61 +679,135 @@ def _extract_confirmed_items(text: str, unclear_spans: list[tuple[int, int]]) ->
     return confirmed
 
 
-PENDING_DEPENDENCY_PATTERNS: list[tuple[re.Pattern[str], str, str, str]] = [
-    (
-        re.compile(
-            r"\b(?:the\s+(?:email\s+)?address\s+I\s+(?:give|send|share\s+with)\s+you|"
-            r"email\s+address\s+(?:later|soon|shortly|to\s+follow|to\s+be\s+provided))\b",
-            re.IGNORECASE,
-        ),
-        "Recipient email address for contact form not yet provided",
-        "The contact form cannot be configured and tested until the exact destination email address is supplied.",
-        "Which email address should the contact form send to?",
+# Generic structural promise detection (zero hardcoded names or test phrases).
+# Matches grammatical structures where a person, team, or role promises to provide,
+# send, share, give, email, confirm, or get back with something later.
+_PROMISE_NON_HUMAN_SUBJECTS: frozenset[str] = frozenset({
+    "site", "website", "app", "application", "system", "form", "page", "pages",
+    "button", "server", "api", "tool", "script", "plugin", "portal", "platform",
+    "store", "shop", "dashboard", "users", "user", "customers", "customer",
+    "students", "student", "visitors", "visitor", "buyers", "buyer",
+    "patients", "patient", "members", "member", "it", "this", "that", "which",
+    "contact", "checkout", "booking", "payment",
+})
+
+_PROMISE_SUBJECT_RE = (
+    r"(?P<subj>"
+    r"I'll|[Ww]e'll|[Tt]hey'll|[Hh]e'll|[Ss]he'll|"
+    r"(?:I|[Ww]e|[Hh]e|[Ss]he|[Tt]hey)\s+will|"
+    r"(?:[Mm]y|[Oo]ur|[Tt]he)\s+(?P<role>[a-z]{2,24})\s+will|"
+    r"(?P<name>[A-Z][a-z]{1,24})\s+will"
+    r")"
+)
+
+_PROMISE_VERB_RE = (
+    r"(?:share(?:\s+with)?|send|provide|give(?:\s+you|\s+us)?|email|forward|"
+    r"confirm|supply|upload|pass\s+along|get\s+back\s+(?:to\s+(?:you|us)\s+)?with)"
+)
+
+_GENERIC_PROMISE_PATTERNS: list[re.Pattern[str]] = [
+    # 1. Relative-clause deferred noun: "the address <someone> will share", "the address I give you"
+    re.compile(
+        r"\b(?:the\s+(?:[a-z]+\s+){0,2}(?:address|email|link|url|details?|list|files?|assets?|"
+        r"credentials?|domain|copy|content|photos?|images?|logo|info|information))\s+"
+        r"(?:that\s+)?(?:(?P<rel_subj>I|we|he|she|they|(?:my|our|the)\s+[a-z]{2,24}|[A-Z][a-z]{1,24})\s+"
+        r"(?:(?:will|'ll)\s+)?"
+        r"(?:share(?:\s+with)?|send|provide|give|email|confirm|forward)(?:\s+(?:you|us))?)\b",
+        re.IGNORECASE,
     ),
-    (
-        re.compile(
-            r"\b(?:I'll|I\s+will|we'll|we\s+will)\s+(?:send|provide|share|email|forward|give\s+you)\s+"
-            r"(?:(?:the|our|my|all)\s+)?(?:content|copy|text|photos?|images?|assets?|materials?)"
-            r"(?:\s+and\s+(?:photos?|images?|copy|text|assets?))?(?:\s+(?:later|soon|shortly|by\s+[A-Za-z0-9\s]+?))?(?=[.,;!?\n]|$)",
-            re.IGNORECASE,
-        ),
-        "Client-supplied content and media pending delivery",
-        "If rough notes or unedited photos arrive late or via an unexpected method, extra copywriting and media prep will delay the build.",
-        "In what format (finished text or rough notes, and ready-to-use photos) and by which delivery method will you send the content and photos?",
+    # 2. Subject + future promise verb + promised object: "<someone> will send/share/email/confirm <thing>"
+    re.compile(
+        rf"\b{_PROMISE_SUBJECT_RE}\s+{_PROMISE_VERB_RE}\s+"
+        r"(?:(?:you|us)\s+)?(?P<obj>[^.!?\n,;]{2,80}?)(?=[.!?\n,;]|$)",
     ),
-    (
-        re.compile(
-            r"\b(?:I'll|I\s+will|we'll|we\s+will)\s+(?:send|provide|share|email|give\s+you)\s+"
-            r"(?:(?:the|our|my)\s+)?(?:logo|brand(?:ing)?|brand\s+guidelines|colors?|colours?)\b",
-            re.IGNORECASE,
-        ),
-        "Client-supplied brand assets pending delivery",
-        "Design implementation depends on receiving usable logo and brand files in the expected format.",
-        "In what file format and by which date will you share the logo and brand assets?",
-    ),
-    (
-        re.compile(
-            r"\b(?:I'll|I\s+will|we'll|we\s+will)\s+(?:send|share|provide|email|forward|give\s+you)\s+"
-            r"(?:it|them|that|those|the\s+details|the\s+info|the\s+credentials|access|more\s+details)"
-            r"(?:\s+(?:later|soon|shortly|tomorrow|next\s+week))?\b",
-            re.IGNORECASE,
-        ),
-        "Client promised to provide required details later",
-        "Project work or configuration is blocked until the client delivers the promised information.",
-        "What exact details will you share, and when can we expect them?",
+    # 3. Passive / explicit deferred markers: "to be provided", "will be shared later"
+    re.compile(
+        r"\b(?:[a-z]+\s+){0,3}(?:to\s+be\s+(?:provided|shared|sent|confirmed|supplied)(?:\s+later)?|"
+        r"will\s+be\s+(?:provided|shared|sent|confirmed|supplied)\s+"
+        r"(?:later|soon|shortly|tomorrow|next\s+week|on\s+(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)))\b",
+        re.IGNORECASE,
     ),
 ]
 
 
+def _classify_promise_phrase(phrase: str) -> tuple[str, str, str]:
+    """Build (requirement, explanation, focused_question) generically from a promise phrase."""
+    lower = phrase.lower()
+    if any(k in lower for k in ("email", "address")) and not any(k in lower for k in ("brand", "logo", "photo", "list", "domain")):
+        return (
+            "Recipient email address pending client input",
+            "The contact workflow cannot be configured and tested until the destination email address is supplied.",
+            "Which email address should contact-form messages go to?",
+        )
+    if "domain" in lower:
+        return (
+            "Domain confirmation pending client input",
+            "Launch DNS configuration cannot be completed until the final domain name is confirmed.",
+            "Which domain name should be used, and when will it be confirmed?",
+        )
+    if any(k in lower for k in ("logo", "brand", "photo", "image", "kit", "asset")):
+        assets: list[str] = []
+        if "logo" in lower:
+            assets.append("the logo")
+        if "brand kit" in lower:
+            assets.append("the brand kit")
+        if any(k in lower for k in ("photo", "image")):
+            assets.append("the photos")
+        if not assets:
+            assets.append("the assets")
+        joined = " and ".join(assets) if len(assets) <= 2 else ", ".join(assets[:-1]) + f" and {assets[-1]}"
+        has_exact_date = bool(
+            re.search(
+                r"\b(?:\d{1,2}(?:st|nd|rd|th)?\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*|"
+                r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2})\b",
+                phrase,
+                re.IGNORECASE,
+            )
+        )
+        q_str = (
+            f"In what format will you send {joined}?"
+            if has_exact_date
+            else f"In what format and by when will you send {joined}?"
+        )
+        return (
+            "Client-supplied visual/brand assets pending delivery",
+            "Design and layout implementation depend on receiving the promised files in usable format.",
+            q_str,
+        )
+    if any(k in lower for k in ("content", "copy", "text", "list", "catalog")):
+        return (
+            "Client-supplied content or list pending delivery",
+            "Page assembly and QA are blocked until the promised content arrives in usable format.",
+            f'In what format will the material mentioned in "{phrase}" be provided?',
+        )
+    return (
+        "Promised client input pending delivery",
+        "Project work or configuration depending on this promised item is blocked until it is received.",
+        f'What exact details will be provided for "{phrase}"?',
+    )
+
+
 def detect_pending_dependency_promises(text: str) -> list[tuple[int, int, str, str, str, str]]:
-    """Detect all client promises to provide something later."""
+    """Detect generic client/third-party promises to provide, send, share, or confirm something later."""
     found: list[tuple[int, int, str, str, str, str]] = []
     claimed: list[tuple[int, int]] = []
-    for pattern, req, explanation, q_text in PENDING_DEPENDENCY_PATTERNS:
+
+    for pattern in _GENERIC_PROMISE_PATTERNS:
         for match in pattern.finditer(text):
+            # Exclude non-human subjects (e.g. "The site will send emails", "The form will share...")
+            role = (match.groupdict().get("role") or "").strip().lower()
+            name = (match.groupdict().get("name") or "").strip().lower()
+            rel_subj = (match.groupdict().get("rel_subj") or "").strip().lower()
+            if role in _PROMISE_NON_HUMAN_SUBJECTS or name in _PROMISE_NON_HUMAN_SUBJECTS:
+                continue
+            if rel_subj:
+                rel_last = rel_subj.split()[-1]
+                if rel_last in _PROMISE_NON_HUMAN_SUBJECTS:
+                    continue
+
             start, end = match.start(), match.end()
             phrase = match.group(0).strip(" \t\r\n.,;:")
-            if not phrase:
+            if not phrase or len(phrase) < 6:
                 continue
             adj_start = text.find(phrase, start)
             if adj_start == -1:
@@ -694,7 +816,9 @@ def detect_pending_dependency_promises(text: str) -> list[tuple[int, int, str, s
             if _overlaps_any(adj_start, adj_end, claimed):
                 continue
             claimed.append((adj_start, adj_end))
+            req, explanation, q_text = _classify_promise_phrase(phrase)
             found.append((adj_start, adj_end, phrase, req, explanation, q_text))
+
     found.sort(key=lambda item: item[0])
     return found
 
@@ -751,9 +875,12 @@ def _extract_missing_decisions(
                 )
             )
 
-    # 4. Login capabilities (only when client explicitly asked for login without detail)
+    # 4. Login capabilities (skip when admin login is already covered by its Hidden Scope item)
     if re.search(r"\b(?:login|sign\s*in|account|auth)\b", lower):
-        if not re.search(r"\b(?:password\s+reset|oauth|google\s+login|role|admin\s+only|registration)\b", lower):
+        if not re.search(
+            r"\b(?:admin\s+login|password\s+reset|oauth|google\s+login|role|admin\s+only|registration)\b",
+            lower,
+        ):
             missing.append(
                 (
                     "Expected login capabilities",
@@ -762,39 +889,18 @@ def _extract_missing_decisions(
                 )
             )
 
-    # 5. Content ownership (skip if client already said they'll send content/photos)
-    if not re.search(
-        r"\b(?:send\s+(?:the\s+|our\s+|my\s+)?(?:content|copy|photos?)|provide\s+(?:the\s+)?content|copywriting)\b",
-        lower,
-    ):
-        missing.append(
-            (
-                "Content ownership",
-                "If copywriting or photography falls on the developer instead of the client, both project cost and delivery time increase.",
-                "Will you supply the finished text and photos, or should I handle content creation?",
-            )
-        )
-
-    # 6. Design direction (only when no brand guide specified AND not already covered by visual subjective adjectives)
-    if not has_visual_subjective_unclear and not re.search(
-        r"\b(?:brand\s+guide|figma|mockup|wireframe|design\s+system)\b", lower
-    ):
-        missing.append(
-            (
-                "Design direction",
-                "Creating branding and custom visual design from scratch adds significant design hours compared to following existing guidelines.",
-                "Do you have a logo, colours or brand guidelines I should follow?",
-            )
-        )
-
-    # 7. Hosting & Domain ONLY when relevant to a web deployment
+    # 5. Hosting & Domain when relevant to a web/launch project (cap priority: pages, hosting, domain/DNS, content, maintenance)
     if is_web_project:
-        if not re.search(r"\b(?:hosting|vercel|netlify|aws|cloudflare|shopify|wordpress|squarespace)\b", lower):
+        if not re.search(
+            r"\b(?:hosting|vercel|netlify|aws|cloudflare|shopify|wordpress|squarespace|"
+            r"heroku|render|digitalocean|hostinger|godaddy|bluehost)\b",
+            lower,
+        ):
             missing.append(
                 (
                     "Website hosting",
                     "Hosting choice changes build configuration, form-handling options, and ongoing monthly fees for the client.",
-                    "Where should the site be hosted?",
+                    "Do you already have a hosting provider, or should we recommend one?",
                 )
             )
 
@@ -807,7 +913,42 @@ def _extract_missing_decisions(
                 )
             )
 
-    return missing[:6]
+    # 6. Content ownership (skip if client already said they'll send content/photos)
+    if not re.search(
+        r"\b(?:send\s+(?:the\s+|our\s+|my\s+)?(?:content|copy|photos?)|provide\s+(?:the\s+)?content|copywriting)\b",
+        lower,
+    ):
+        missing.append(
+            (
+                "Content ownership",
+                "If copywriting or photography falls on the developer instead of the client, both project cost and delivery time increase.",
+                "Will you supply the finished text and photos, or should I handle content creation?",
+            )
+        )
+
+    # 7. Design direction (skip if logo/brand already stated or covered by visual subjective adjectives)
+    if not has_visual_subjective_unclear and not re.search(
+        r"\b(?:logo|brand(?:\s+guide|ing)?|figma|mockup|wireframe|design\s+system)\b", lower
+    ):
+        missing.append(
+            (
+                "Design direction",
+                "Creating branding and custom visual design from scratch adds significant design hours compared to following existing guidelines.",
+                "Do you have a logo, colours or brand guidelines I should follow?",
+            )
+        )
+
+    # 8. Post-launch maintenance (when not stated)
+    if not re.search(r"\b(?:maintain|maintenance|ongoing\s+support|updates?\s+after\s+launch|manage\s+updates?)\b", lower):
+        missing.append(
+            (
+                "Post-launch maintenance",
+                "Unclear ownership of post-launch updates can cause unexpected ongoing support expectations.",
+                "Who will handle content updates and technical maintenance after launch?",
+            )
+        )
+
+    return missing[:5]
 
 
 def analyze_with_fallback(text: str) -> RawAnalysisOutput:
@@ -889,6 +1030,34 @@ def analyze_with_fallback(text: str) -> RawAnalysisOutput:
             )
             question_idx += 1
 
+            # When a single phrase covers both booking and payment (e.g. "book classes online and pay"),
+            # also add a payment Hidden Scope Multiplier citing the FULL phrase (never bare "and pay").
+            if req == "Booking capability" and re.search(r"\band\s+pay\b", phrase, re.IGNORECASE):
+                pay_id = f"U{unclear_idx}"
+                unclear_idx += 1
+                pay_expl = "Payment handling requires choosing a payment provider, supported methods, receipts, and refund rules."
+                unclear_items.append(
+                    RawUnclearItem(
+                        id=pay_id,
+                        requirement="Payment capability",
+                        evidence_phrase=phrase,
+                        ambiguity_tag="Hidden Scope Multiplier",
+                        explanation=pay_expl,
+                    )
+                )
+                questions.append(
+                    RawQuestionItem(
+                        id=f"Q{question_idx}",
+                        question="Which payment provider and payment methods (such as UPI, cards, or bank transfer) should be integrated?",
+                        related_item_id=pay_id,
+                        related_item_ids=[pay_id],
+                        priority=2,
+                        reason=pay_expl,
+                        category="Hidden Scope Multiplier",
+                    )
+                )
+                question_idx += 1
+
     # 3. Missing Metrics
     seen_metric_phrases: set[str] = set()
     for pattern, req, explanation, q_text in MISSING_METRIC_PATTERNS:
@@ -927,43 +1096,40 @@ def analyze_with_fallback(text: str) -> RawAnalysisOutput:
             )
             question_idx += 1
 
-    # 3b. Pending Dependencies
+    # 3b. Pending Dependencies (generic structural promise detector)
     seen_dep_phrases: set[str] = set()
-    for pattern, req, explanation, q_text in PENDING_DEPENDENCY_PATTERNS:
-        for match in pattern.finditer(text):
-            start, end = match.start(), match.end()
-            if _overlaps_any(start, end, claimed_unclear_spans):
-                continue
-            phrase = match.group(0).strip()
-            norm = re.sub(r"\s+", " ", phrase.lower())
-            if norm in seen_dep_phrases:
-                continue
-            seen_dep_phrases.add(norm)
-            claimed_unclear_spans.append((start, end))
+    for start, end, phrase, req, explanation, q_text in detect_pending_dependency_promises(text):
+        if _overlaps_any(start, end, claimed_unclear_spans):
+            continue
+        norm = re.sub(r"\s+", " ", phrase.lower())
+        if norm in seen_dep_phrases:
+            continue
+        seen_dep_phrases.add(norm)
+        claimed_unclear_spans.append((start, end))
 
-            item_id = f"U{unclear_idx}"
-            unclear_idx += 1
-            unclear_items.append(
-                RawUnclearItem(
-                    id=item_id,
-                    requirement=req,
-                    evidence_phrase=phrase,
-                    ambiguity_tag="Pending Dependency",
-                    explanation=explanation,
-                )
+        item_id = f"U{unclear_idx}"
+        unclear_idx += 1
+        unclear_items.append(
+            RawUnclearItem(
+                id=item_id,
+                requirement=req,
+                evidence_phrase=phrase,
+                ambiguity_tag="Pending Dependency",
+                explanation=explanation,
             )
-            questions.append(
-                RawQuestionItem(
-                    id=f"Q{question_idx}",
-                    question=q_text,
-                    related_item_id=item_id,
-                    related_item_ids=[item_id],
-                    priority=4,
-                    reason=explanation,
-                    category="Pending Dependency",
-                )
+        )
+        questions.append(
+            RawQuestionItem(
+                id=f"Q{question_idx}",
+                question=q_text,
+                related_item_id=item_id,
+                related_item_ids=[item_id],
+                priority=4,
+                reason=explanation,
+                category="Pending Dependency",
             )
-            question_idx += 1
+        )
+        question_idx += 1
 
     # 4. Subjective Adjectives (grouped adjacent aesthetic terms + deduplicated visual questions)
     seen_subj_phrases: set[str] = set()
@@ -1039,10 +1205,10 @@ def analyze_with_fallback(text: str) -> RawAnalysisOutput:
             )
         )
 
-    # 6. Missing decisions (neutral, no project-type assumptions)
+    # 6. Missing decisions (neutral, no project-type assumptions, max 5; pipeline enforces question cap)
     missing_items: list[RawMissingItem] = []
     for idx, (decision, why_it_matters, q_text) in enumerate(
-        _extract_missing_decisions(text, has_visual_subjective_unclear=has_visual_subjective),
+        _extract_missing_decisions(text, has_visual_subjective_unclear=has_visual_subjective)[:5],
         start=1,
     ):
         m_id = f"M{idx}"

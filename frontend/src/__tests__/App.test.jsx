@@ -169,12 +169,17 @@ describe('BriefReady Frontend Workflow (Tabbed Analysis Workspace)', () => {
     await user.click(screen.getByTestId('analyze-btn'));
 
     // Defaults to Confirmed tab with exact counts on all 3 tabs
+    // (Unclear tab & summary bar count non-contradiction items only: U2 + U3 = 2; U1 is shown as 1 conflict)
     await waitFor(() => {
       expect(screen.getByTestId('analysis-tabbed-panel')).toBeInTheDocument();
     });
     expect(screen.getByTestId('tab-confirmed')).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByTestId('tab-count-confirmed')).toHaveTextContent('(1)');
-    expect(screen.getByTestId('tab-count-unclear')).toHaveTextContent('(3)');
+    expect(screen.getByTestId('tab-count-unclear')).toHaveTextContent('(2)');
+    expect(screen.getByTestId('summary-unclear')).toHaveTextContent('Unclear: 2');
+    expect(screen.getByTestId('summary-contradictions')).toHaveTextContent(
+      'Conflicts: 1 (1 statement)'
+    );
     expect(screen.getByTestId('tab-count-missing')).toHaveTextContent('(1)');
 
     // Only Confirmed cards are rendered initially
@@ -267,11 +272,13 @@ describe('BriefReady Frontend Workflow (Tabbed Analysis Workspace)', () => {
       'Confirmed launch date is June 15.'
     );
 
-    // Explicitly approve U1 -> tab counts update: Confirmed (2), Unclear (2)
+    // Explicitly approve U1 (the Contradiction) -> Confirmed (2), non-contradiction Unclear stays (2), Conflicts disappears
     await user.click(screen.getByTestId('promote-btn-U1'));
     expect(screen.queryByTestId('card-U1')).not.toBeInTheDocument();
     expect(screen.getByTestId('tab-count-confirmed')).toHaveTextContent('(2)');
     expect(screen.getByTestId('tab-count-unclear')).toHaveTextContent('(2)');
+    expect(screen.getByTestId('summary-unclear')).toHaveTextContent('Unclear: 2');
+    expect(screen.queryByTestId('summary-contradictions')).not.toBeInTheDocument();
     expect(briefApproved).toHaveTextContent('Approved Confirmed Requirements (2)');
 
     // Switch to Missing, paste answer on M1 & explicitly approve -> Missing shows clean empty state
@@ -395,5 +402,170 @@ describe('BriefReady Frontend Workflow (Tabbed Analysis Workspace)', () => {
     await waitFor(() => {
       expect(screen.getByTestId('analysis-tabbed-panel')).toBeInTheDocument();
     });
+  });
+
+  it('displays Conflicts: N (M statements) in the summary bar for paired contradictions', async () => {
+    const user = userEvent.setup();
+    global.fetch = vi.fn(async (url, opts = {}) => {
+      const u = String(url);
+      const method = (opts.method || 'GET').toUpperCase();
+      if (u.includes('/api/auth/me')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            id: 'user-test-1',
+            email: 'tester@example.com',
+            created_at: '2026-12-20T00:00:00Z',
+          }),
+        };
+      }
+      if (u.includes('/api/history')) {
+        if (method === 'POST') {
+          return { ok: true, status: 201, json: async () => ({ id: 'hist-c1' }) };
+        }
+        return { ok: true, status: 200, json: async () => [] };
+      }
+      if (u.includes('/api/analyze')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            original_text: 'Launch by May 10. Actually, launch on May 25.',
+            confirmed: [],
+            unclear: [
+              {
+                id: 'U1',
+                requirement: 'Launch by May 10',
+                evidence_phrase: 'Launch by May 10',
+                ambiguity_tag: 'Contradiction',
+                explanation: 'Conflicts with May 25.',
+                start: 0,
+                end: 16,
+              },
+              {
+                id: 'U2',
+                requirement: 'Launch on May 25',
+                evidence_phrase: 'launch on May 25',
+                ambiguity_tag: 'Contradiction',
+                explanation: 'Conflicts with May 10.',
+                start: 28,
+                end: 44,
+              },
+            ],
+            missing: [],
+            questions: [
+              {
+                id: 'Q1',
+                question: 'Should we launch on May 10 or May 25?',
+                related_item_id: 'U1',
+                related_item_ids: ['U1', 'U2'],
+                priority: 1,
+                reason: 'Conflicting launch dates.',
+                category: 'Contradiction',
+              },
+            ],
+            dropped_count: 0,
+            analysis_mode: 'gemini',
+          }),
+        };
+      }
+      throw new Error(`Unexpected fetch URL: ${u}`);
+    });
+
+    render(<App />);
+    const textarea = await screen.findByTestId('request-textarea');
+    await user.type(textarea, 'Launch by May 10. Actually, launch on May 25.');
+    await user.click(screen.getByTestId('analyze-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('summary-unclear')).toHaveTextContent('Unclear: 0');
+      expect(screen.getByTestId('tab-count-unclear')).toHaveTextContent('(0)');
+      expect(screen.getByTestId('summary-contradictions')).toHaveTextContent(
+        'Conflicts: 1 (2 statements)'
+      );
+      expect(screen.getByTestId('tab-unclear')).toHaveTextContent(
+        '+ 1 conflict (2 statements)'
+      );
+    });
+  });
+
+  it('shows top 8 questions with Show all N questions toggle while summary bar and copy include all questions', async () => {
+    const user = userEvent.setup();
+    const writeTextSpy = vi
+      .spyOn(navigator.clipboard, 'writeText')
+      .mockResolvedValue(undefined);
+
+    const elevenQuestions = Array.from({ length: 11 }, (_, i) => ({
+      id: `Q${i + 1}`,
+      question: `Clarification question number ${i + 1}?`,
+      related_item_id: null,
+      related_item_ids: [],
+      priority: i + 1,
+      reason: `Impact reason ${i + 1}.`,
+      category: i < 2 ? 'Contradiction' : 'Missing Decision',
+    }));
+
+    global.fetch = vi.fn(async (url, opts = {}) => {
+      const u = String(url);
+      const method = (opts.method || 'GET').toUpperCase();
+      if (u.includes('/api/auth/me')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ id: 'u-q11', email: 'tester@example.com', created_at: '2026-12-20T00:00:00Z' }),
+        };
+      }
+      if (u.includes('/api/history')) {
+        if (method === 'POST') {
+          return { ok: true, status: 201, json: async () => ({ id: 'hist-q11' }) };
+        }
+        return { ok: true, status: 200, json: async () => [] };
+      }
+      if (u.includes('/api/analyze')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            original_text: 'Need a website with 11 open questions.',
+            confirmed: [],
+            unclear: [],
+            missing: [],
+            questions: elevenQuestions,
+            dropped_count: 0,
+            analysis_mode: 'gemini',
+          }),
+        };
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    });
+
+    render(<App />);
+    const textarea = await screen.findByTestId('request-textarea');
+    await user.type(textarea, 'Need a website with 11 open questions.');
+    await user.click(screen.getByTestId('analyze-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('questions-panel')).toBeInTheDocument();
+    });
+
+    // Summary bar shows full count (11)
+    expect(screen.getByText('Questions (11)')).toBeInTheDocument();
+
+    // Initially only top 8 questions rendered + Show all 11 questions button
+    const panel = screen.getByTestId('questions-panel');
+    expect(within(panel).getAllByTestId(/^question-/)).toHaveLength(8);
+    const toggleBtn = screen.getByTestId('toggle-all-questions-btn');
+    expect(toggleBtn).toHaveTextContent('Show all 11 questions');
+
+    // Copy Questions while collapsed still copies ALL 11 questions
+    await user.click(screen.getByTestId('copy-questions-btn'));
+    expect(writeTextSpy).toHaveBeenCalledTimes(1);
+    expect(writeTextSpy.mock.calls[0][0]).toContain('Clarification question number 11?');
+
+    // Clicking Show all 11 questions reveals all 11 rows
+    await user.click(toggleBtn);
+    expect(within(panel).getAllByTestId(/^question-/)).toHaveLength(11);
+    expect(toggleBtn).toHaveTextContent('Show top 8 questions');
   });
 });

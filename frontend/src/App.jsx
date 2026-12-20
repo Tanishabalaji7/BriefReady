@@ -555,10 +555,42 @@ export default function App() {
     [confirmedItems]
   );
 
-  const contradictionCount = useMemo(
-    () => unclearItems.filter((item) => item.ambiguity_tag === 'Contradiction').length,
+  const contradictionItems = useMemo(
+    () => unclearItems.filter((item) => item.ambiguity_tag === 'Contradiction'),
     [unclearItems]
   );
+
+  const contradictionCount = contradictionItems.length;
+  const nonContradictionUnclearCount = unclearItems.length - contradictionCount;
+
+  const conflictCount = useMemo(() => {
+    if (contradictionItems.length === 0) return 0;
+    const contraIds = new Set(contradictionItems.map((item) => item.id));
+    const coveredByQuestion = new Set();
+    let groups = 0;
+
+    for (const q of questions) {
+      if (q.category?.toLowerCase() !== 'contradiction') continue;
+      const links =
+        Array.isArray(q.related_item_ids) && q.related_item_ids.length > 0
+          ? q.related_item_ids
+          : q.related_item_id
+            ? [q.related_item_id]
+            : [];
+      const matched = links.filter((id) => contraIds.has(id));
+      if (matched.length > 0) {
+        groups += 1;
+        matched.forEach((id) => coveredByQuestion.add(id));
+      }
+    }
+
+    for (const item of contradictionItems) {
+      if (!coveredByQuestion.has(item.id)) {
+        groups += 1;
+      }
+    }
+    return groups;
+  }, [contradictionItems, questions]);
 
   return (
     <div className="app-shell">
@@ -627,8 +659,9 @@ export default function App() {
                   fallbackReason={analysis.fallbackReason}
                   confirmedCount={confirmedItems.length}
                   approvedCount={approvedCount}
-                  unclearCount={unclearItems.length}
+                  unclearCount={nonContradictionUnclearCount}
                   contradictionCount={contradictionCount}
+                  conflictCount={conflictCount}
                   missingCount={missingItems.length}
                   droppedCount={analysis.droppedCount}
                   questionsCount={questions.length}
@@ -649,6 +682,7 @@ export default function App() {
                     onChangeTab={setActiveTab}
                     confirmedItems={confirmedItems}
                     unclearItems={unclearItems}
+                    conflictCount={conflictCount}
                     missingItems={missingItems}
                     questions={questions}
                     selectedItemId={selectedItemId}

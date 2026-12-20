@@ -308,9 +308,13 @@ def test_export_pdf_consolidates_paired_contradiction_without_duplicate_p2_and_p
     assert "ready within 10 days" in text
     assert "may need 30 days" in text
     # Single consolidated P1 contradiction question linking U1, U2 — NO duplicate P2 question
-    assert "P1 U1, U2 Contradiction Should we plan for a 10-day delivery deadline or a 30-day timeline?" in text
-    assert 'Which option is final regarding "may need 30 days"' not in text
-    assert "P2 M1 Missing Decision" in text
+    normalized_text = " ".join(text.split())
+    assert (
+        "P1 U1, U2 Contradiction Should we plan for a 10-day delivery deadline or a 30-day timeline?"
+        in normalized_text
+    )
+    assert 'Which option is final regarding "may need 30 days"' not in normalized_text
+    assert "P2 M1 Missing Decision" in normalized_text
     # Only explicitly approved C1 appears in Approved Scope; unapproved website deliverable is not auto-approved
     assert "Project budget of" in text
 
@@ -380,4 +384,77 @@ def test_export_pdf_consolidates_paired_contradiction_without_duplicate_p2_and_p
     assert "P1 U1, U2 Contradiction" in text_ind
     assert "P2 U3, U4 Contradiction" in text_ind
     assert "P3" not in text_ind
+
+
+def test_export_pdf_keeps_section_4_and_5_headings_with_tables_and_unwrapped_priority_header():
+    base_req = (
+        "Hi, we run a dance academy and need a new website. Students should be able to book classes online and pay. "
+        "The site must load fast and work well on phones. Add a contact form that emails the address Priya will share."
+    )
+    # Stress test several original-request lengths that push Sections 4 and 5 across page breaks
+    for extra_lines in (14, 20, 26):
+        padded = base_req + "\n" + "\n".join(
+            f"Note {i}: Extra client thread detail line for pagination boundary verification."
+            for i in range(extra_lines)
+        )
+        payload = {
+            "project_title": "Dance Academy Brief",
+            "original_request": padded,
+            "analysis_mode": "gemini",
+            "approved_requirements": [],
+            "deliverables": [],
+            "unresolved_items": [
+                {
+                    "id": "U1",
+                    "requirement": "Booking and payment rules unspecified",
+                    "evidence_phrase": "book classes online and pay",
+                    "ambiguity_tag": "Hidden Scope Multiplier",
+                    "explanation": "Requires booking rules and payment provider.",
+                },
+                {
+                    "id": "U2",
+                    "requirement": "Recipient email pending",
+                    "evidence_phrase": "the address Priya will share",
+                    "ambiguity_tag": "Pending Dependency",
+                    "explanation": "Contact form destination address is not provided.",
+                },
+            ],
+            "missing_decisions": [
+                {
+                    "id": "M1",
+                    "decision": "Required website pages",
+                    "why_it_matters": "Page count determines scope.",
+                },
+                {
+                    "id": "M2",
+                    "decision": "Post-launch maintenance",
+                    "why_it_matters": "Determines ongoing support ownership.",
+                },
+            ],
+            "questions": [
+                {
+                    "id": "Q1",
+                    "question": "Which payment provider and booking rules are needed?",
+                    "related_item_id": "U1",
+                    "related_item_ids": ["U1"],
+                    "priority": 1,
+                    "category": "Hidden Scope Multiplier",
+                    "reason": "Affects backend and checkout hours.",
+                },
+            ],
+        }
+        res = client.post("/api/export-pdf", json=payload)
+        assert res.status_code == 200
+        pages = [p.extract_text() or "" for p in PdfReader(BytesIO(res.content)).pages]
+
+        for heading, table_header in [
+            ("4. Unresolved Requirements (To Be Confirmed)", "ID & Status"),
+            ("5. Missing Decisions (To Be Confirmed)", "Missing Decision"),
+            ("6. Questions Requiring Client Clarification", "Priority Linked item"),
+        ]:
+            page_idx = next((idx for idx, txt in enumerate(pages) if heading in txt), None)
+            assert page_idx is not None, f"Missing heading {heading}"
+            assert table_header in pages[page_idx], (
+                f"{heading} was orphaned from its table header '{table_header}' on page {page_idx + 1}"
+            )
 

@@ -359,21 +359,25 @@ def generate_brief_pdf(payload: ExportPdfRequest) -> bytes:
     if payload.summary_notes and payload.summary_notes.strip():
         story.append(Spacer(1, 6))
         story.append(Paragraph("Project Overview & Notes", styles["h2"]))
-        story.append(HRFlowable(width="100%", thickness=0.8, color=ICE_BLUE, spaceAfter=6))
+        notes_hr = HRFlowable(width="100%", thickness=0.8, color=ICE_BLUE, spaceAfter=6)
+        notes_hr.keepWithNext = True
+        story.append(notes_hr)
         for para_line in payload.summary_notes.strip().split("\n"):
             if para_line.strip():
                 story.append(Paragraph(_safe(para_line), styles["body"]))
 
     def add_section_heading(title: str):
         story.append(Paragraph(title, styles["h2"]))
-        story.append(HRFlowable(width="100%", thickness=1.0, color=STEEL_BLUE, spaceAfter=6))
+        hr = HRFlowable(width="100%", thickness=1.0, color=STEEL_BLUE, spaceAfter=6)
+        hr.keepWithNext = True
+        story.append(hr)
 
     # 2. Original Client Request (preserved verbatim; split cleanly across paragraphs for multi-page flow)
     add_section_heading("1. Original Client Request (Verbatim)")
     story.append(
         Paragraph(
             "Preserved exactly as received from the client. Highlighted evidence and clarifications below reference this source record.",
-            styles["muted"],
+            styles["section_intro"],
         )
     )
     raw_lines = payload.original_request.replace("\r\n", "\n").replace("\r", "\n").split("\n")
@@ -836,7 +840,7 @@ def generate_brief_pdf(payload: ExportPdfRequest) -> bytes:
             )
         q_table = Table(
             q_rows,
-            colWidths=[16 * mm, 21 * mm, 33 * mm, usable_width - 70 * mm],
+            colWidths=[21 * mm, 22 * mm, 33 * mm, usable_width - 76 * mm],
             repeatRows=1,
         )
         q_table.setStyle(TableStyle(q_styles))

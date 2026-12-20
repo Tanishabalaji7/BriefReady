@@ -12,6 +12,7 @@ export function AnalysisColumns({
   onChangeTab,
   confirmedItems,
   unclearItems,
+  conflictCount,
   missingItems,
   questions,
   selectedItemId,
@@ -38,7 +39,11 @@ export function AnalysisColumns({
   }, [selectedItemId, selectionSource, activeTab]);
 
   const findRelatedQuestion = (itemId) =>
-    questions.find((q) => q.related_item_id === itemId);
+    questions.find(
+      (q) =>
+        q.related_item_id === itemId ||
+        (Array.isArray(q.related_item_ids) && q.related_item_ids.includes(itemId))
+    );
 
   const handleDraftChange = (itemId, value) => {
     setDraftAnswers((prev) => ({ ...prev, [itemId]: value }));
@@ -70,6 +75,11 @@ export function AnalysisColumns({
   const contradictionCount = unclearItems.filter(
     (u) => u.ambiguity_tag === 'Contradiction'
   ).length;
+  const nonContradictionUnclearCount = unclearItems.length - contradictionCount;
+  const distinctConflicts =
+    typeof conflictCount === 'number' && conflictCount > 0
+      ? conflictCount
+      : contradictionCount;
 
   const tabs = [
     {
@@ -82,11 +92,11 @@ export function AnalysisColumns({
     {
       id: 'unclear',
       label: 'Unclear',
-      count: unclearItems.length,
+      count: nonContradictionUnclearCount,
       icon: AlertTriangle,
       sublabel:
         contradictionCount > 0
-          ? `${contradictionCount} contradiction${contradictionCount > 1 ? 's' : ''}`
+          ? `+ ${distinctConflicts} conflict${distinctConflicts === 1 ? '' : 's'} (${contradictionCount} ${contradictionCount === 1 ? 'statement' : 'statements'})`
           : null,
     },
     {

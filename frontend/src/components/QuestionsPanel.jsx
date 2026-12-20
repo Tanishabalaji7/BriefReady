@@ -2,6 +2,8 @@ import React, { useMemo, useState } from 'react';
 import { Check, Copy, HelpCircle, ShieldAlert } from 'lucide-react';
 import { formatQuestionsForClient } from '../utils/briefFormatter';
 
+const INITIAL_VISIBLE_QUESTIONS = 8;
+
 export function QuestionsPanel({
   questions,
   unclearItems,
@@ -9,6 +11,7 @@ export function QuestionsPanel({
   onSelectRelatedItem,
 }) {
   const [copied, setCopied] = useState(false);
+  const [showAll, setShowAll] = useState(false);
 
   const sortedQuestions = useMemo(() => {
     return [...questions].sort((a, b) => {
@@ -18,6 +21,12 @@ export function QuestionsPanel({
       return (a.priority ?? 3) - (b.priority ?? 3);
     });
   }, [questions]);
+
+  const hasMoreQuestions = sortedQuestions.length > INITIAL_VISIBLE_QUESTIONS;
+  const visibleQuestions =
+    showAll || !hasMoreQuestions
+      ? sortedQuestions
+      : sortedQuestions.slice(0, INITIAL_VISIBLE_QUESTIONS);
 
   const itemSummaryMap = useMemo(() => {
     const map = {};
@@ -95,54 +104,71 @@ export function QuestionsPanel({
             No open clarification questions remain. All flagged items have been resolved.
           </p>
         ) : (
-          sortedQuestions.map((q) => {
-            const isContradiction = q.category?.toLowerCase() === 'contradiction';
-            const related = q.related_item_id ? itemSummaryMap[q.related_item_id] : null;
+          <>
+            {visibleQuestions.map((q) => {
+              const isContradiction = q.category?.toLowerCase() === 'contradiction';
+              const related = q.related_item_id ? itemSummaryMap[q.related_item_id] : null;
 
-            return (
-              <div
-                key={q.id}
-                className={`question-row ${isContradiction ? 'is-contradiction' : ''}`}
-                data-testid={`question-${q.id}`}
-                data-question-category={q.category}
-              >
-                <div className="question-meta">
-                  <span className="priority-pill">Priority {q.priority}</span>
-                  <span className="item-id-badge">{q.id}</span>
-                  <span
-                    className={`tag-badge ${
-                      isContradiction ? 'tag-contradiction' : 'tag-unclear'
-                    }`}
-                  >
-                    {isContradiction && (
-                      <ShieldAlert
-                        size={11}
-                        style={{ verticalAlign: '-1px', marginRight: '3px' }}
-                        aria-hidden="true"
-                      />
-                    )}
-                    {q.category}
-                  </span>
-
-                  {q.related_item_id && related && (
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      style={{ padding: '0.12rem 0.5rem', fontSize: '0.73rem' }}
-                      onClick={() => onSelectRelatedItem(q.related_item_id)}
+              return (
+                <div
+                  key={q.id}
+                  className={`question-row ${isContradiction ? 'is-contradiction' : ''}`}
+                  data-testid={`question-${q.id}`}
+                  data-question-category={q.category}
+                >
+                  <div className="question-meta">
+                    <span className="priority-pill">Priority {q.priority}</span>
+                    <span className="item-id-badge">{q.id}</span>
+                    <span
+                      className={`tag-badge ${
+                        isContradiction ? 'tag-contradiction' : 'tag-unclear'
+                      }`}
                     >
-                      Related: {q.related_item_id} — {related.label}
-                    </button>
-                  )}
-                </div>
+                      {isContradiction && (
+                        <ShieldAlert
+                          size={11}
+                          style={{ verticalAlign: '-1px', marginRight: '3px' }}
+                          aria-hidden="true"
+                        />
+                      )}
+                      {q.category}
+                    </span>
 
-                <p className="question-text">{q.question}</p>
-                <p className="question-reason">
-                  <strong>Reason:</strong> {q.reason}
-                </p>
+                    {q.related_item_id && related && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        style={{ padding: '0.12rem 0.5rem', fontSize: '0.73rem' }}
+                        onClick={() => onSelectRelatedItem(q.related_item_id)}
+                      >
+                        Related: {q.related_item_id} — {related.label}
+                      </button>
+                    )}
+                  </div>
+
+                  <p className="question-text">{q.question}</p>
+                  <p className="question-reason">
+                    <strong>Reason:</strong> {q.reason}
+                  </p>
+                </div>
+              );
+            })}
+
+            {hasMoreQuestions && (
+              <div style={{ marginTop: '0.5rem', display: 'flex', justifyContent: 'center' }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setShowAll((prev) => !prev)}
+                  data-testid="toggle-all-questions-btn"
+                >
+                  {showAll
+                    ? `Show top ${INITIAL_VISIBLE_QUESTIONS} questions`
+                    : `Show all ${sortedQuestions.length} questions`}
+                </button>
               </div>
-            );
-          })
+            )}
+          </>
         )}
       </div>
     </section>

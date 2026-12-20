@@ -39,17 +39,28 @@ _AMOUNT_WITH_SUFFIX_RE = re.compile(
 )
 
 _BARE_BUDGET_RE = re.compile(
-    rf"\bbudget(?:\s+(?:is|of|around|about|approx\.?|approximately|up\s+to|max(?:imum)?|under|within|near|at|set\s+to|:))+\s*"
+    rf"\bbudget(?:\s+(?:is|of|around|about|approx\.?|approximately|up\s+to|max(?:imum)?|under|below|within|near|at|set\s+to|:))+\s*"
     rf"(?P<num1>{_NUMBER_TOKEN})(?P<scale1>{_SCALE_TOKEN})"
     rf"(?:\s*(?:[-–—]|to)\s*(?P<num2>{_NUMBER_TOKEN})(?P<scale2>{_SCALE_TOKEN}))?(?!\w)",
+    re.IGNORECASE,
+)
+
+# Bare cap/revision amounts without currency symbol (e.g. "keep it under 40,000", "under 40,000")
+# accepted ONLY when a budget/currency context already exists elsewhere in the text.
+_BARE_CAP_BUDGET_RE = re.compile(
+    rf"\b(?:keep\s+(?:it|costs?|spending|expenses|this)\s+)?(?:under|below|max(?:imum)?|up\s+to)\s+"
+    rf"(?P<num1>\d{{1,3}}(?:,\d{{2,3}})+|\d+(?:\.\d{{1,2}})?(?=\s*(?:k|lakh|lakhs|lac|lacs|crore|crores|cr)\b))"
+    rf"(?P<scale1>{_SCALE_TOKEN})(?!\w)",
     re.IGNORECASE,
 )
 
 # Positive clause cues indicating a project budget (not end-user product/item pricing)
 _BUDGET_CONTEXT_RE = re.compile(
     r"\b(?:budget|spend|spending|cost\s+cap|project\s+cost|total\s+cost|"
+    r"keep\s+(?:it|costs?|spending|this)\s+(?:under|below|within)|"
     r"quote|quotation|estimate|max(?:imum)?\s+(?:budget|spend|cost|is|of|around|about)?|"
-    r"up\s+to|cap|capped|limit|allocated|allocation|afford|willing\s+to\s+pay|"
+    r"up\s+to|under\s+(?:₹|rs\.?|inr|\$|€|£)|below\s+(?:₹|rs\.?|inr|\$|€|£)|"
+    r"cap|capped|limit|allocated|allocation|afford|willing\s+to\s+pay|"
     r"total\s+price|project\s+price|total\b|"
     r"for\s+(?:the\s+|this\s+)?(?:whole\s+|entire\s+)?"
     r"(?:site|website|app|application|project|build|portal|platform|store|redesign|script|tool))\b",
@@ -318,6 +329,25 @@ def find_budget_mentions(text: str) -> list[BudgetMention]:
             m.group("scale2"),
             require_context_check=False,
         )
+
+    # Bare cap mentions (e.g. "keep it under 40,000") ONLY when budget context already exists
+    if mentions or re.search(r"\bbudget\b", text, re.IGNORECASE):
+        inferred_curr = mentions[0].currency if mentions else "UNKNOWN"
+        for m in _BARE_CAP_BUDGET_RE.finditer(text):
+            clause = _clause_window(text, m.start(), m.end())
+            if _NON_BUDGET_PRICE_RE.search(clause):
+                continue
+            _add_match(
+                m.start(),
+                m.end(),
+                m.group(0),
+                inferred_curr,
+                m.group("num1"),
+                m.group("scale1"),
+                None,
+                None,
+                require_context_check=False,
+            )
 
     mentions.sort(key=lambda item: item.start)
     return mentions

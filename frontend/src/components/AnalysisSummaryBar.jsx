@@ -8,10 +8,16 @@ export function AnalysisSummaryBar({
   approvedCount,
   unclearCount,
   contradictionCount,
+  conflictCount,
   missingCount,
   droppedCount,
   questionsCount,
 }) {
+  const distinctConflicts =
+    typeof conflictCount === 'number' && conflictCount > 0
+      ? conflictCount
+      : contradictionCount;
+  const statementLabel = contradictionCount === 1 ? 'statement' : 'statements';
   return (
     <div aria-label="Analysis summary">
       {analysisMode === 'fallback' && (
@@ -40,7 +46,7 @@ export function AnalysisSummaryBar({
           {contradictionCount > 0 && (
             <span className="metric-chip contradiction" data-testid="summary-contradictions">
               <ShieldAlert size={14} aria-hidden="true" />
-              Contradictions: {contradictionCount}
+              Conflicts: {distinctConflicts} ({contradictionCount} {statementLabel})
             </span>
           )}
 
