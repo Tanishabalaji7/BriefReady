@@ -1,0 +1,313 @@
+import React from 'react';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import App from '../App';
+
+const SAMPLE_TEXT =
+  'I need a modern website for my bakery. Add a simple login system. Launch next week. Actually, launch date is June 15.';
+
+const MOCK_ANALYSIS_RESPONSE = {
+  original_text: SAMPLE_TEXT,
+  confirmed: [
+    {
+      id: 'C1',
+      requirement: 'Build a website for my bakery',
+      evidence_phrase: 'website for my bakery',
+      start: 16,
+      end: 37,
+      approved: false,
+    },
+  ],
+  unclear: [
+    {
+      id: 'U1',
+      requirement: 'Conflicting launch timeline: Launch next week',
+      evidence_phrase: 'Launch next week',
+      ambiguity_tag: 'Contradiction',
+      explanation: 'Conflicts with June 15 launch date.',
+      start: 66,
+      end: 82,
+    },
+    {
+      id: 'U2',
+      requirement: 'User authentication capability',
+      evidence_phrase: 'simple login system',
+      ambiguity_tag: 'Hidden Scope Multiplier',
+      explanation: 'Login implies sign-up, password recovery, and roles.',
+      start: 45,
+      end: 64,
+    },
+    {
+      id: 'U3',
+      requirement: 'Modern design aesthetic',
+      evidence_phrase: 'modern',
+      ambiguity_tag: 'Subjective Adjective',
+      explanation: 'Visual style needs references.',
+      start: 9,
+      end: 15,
+    },
+  ],
+  missing: [
+    {
+      id: 'M1',
+      decision: 'Required website pages',
+      why_it_matters: 'Determines design and development scope.',
+    },
+  ],
+  questions: [
+    {
+      id: 'Q1',
+      question: 'Should we target next week or June 15 for launch?',
+      related_item_id: 'U1',
+      priority: 1,
+      reason: 'Conflicting launch dates.',
+      category: 'Contradiction',
+    },
+    {
+      id: 'Q2',
+      question: 'What login capabilities are needed?',
+      related_item_id: 'U2',
+      priority: 2,
+      reason: 'Hidden scope multiplier.',
+      category: 'Hidden Scope Multiplier',
+    },
+    {
+      id: 'Q3',
+      question: 'Which pages should be included at launch?',
+      related_item_id: 'M1',
+      priority: 4,
+      reason: 'Missing decision.',
+      category: 'Missing Decision',
+    },
+  ],
+  dropped_count: 1,
+  analysis_mode: 'fallback',
+  fallback_reason: 'GEMINI_API_KEY is not configured; deterministic rule-based analysis was used.',
+};
+
+describe('BriefReady Frontend Workflow', () => {
+  let clipboardWriteMock;
+  let createObjectURLMock;
+  let revokeObjectURLMock;
+
+  beforeEach(() => {
+    window.sessionStorage.clear();
+    document.documentElement.removeAttribute('data-theme');
+
+    clipboardWriteMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: clipboardWriteMock },
+      configurable: true,
+    });
+
+    createObjectURLMock = vi.fn().mockReturnValue('blob:briefready-test-pdf');
+    revokeObjectURLMock = vi.fn();
+    window.URL.createObjectURL = createObjectURLMock;
+    window.URL.revokeObjectURL = revokeObjectURLMock;
+
+    global.fetch = vi.fn(async (url) => {
+      if (String(url).includes('/api/analyze')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => MOCK_ANALYSIS_RESPONSE,
+        };
+      }
+      if (String(url).includes('/api/export-pdf')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({
+            'Content-Disposition': 'attachment; filename="BriefReady-Bakery.pdf"',
+          }),
+          blob: async () => new Blob(['%PDF-1.4 mock'], { type: 'application/pdf' }),
+        };
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('validates empty input and allows pasting text and initiating analysis', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    // Empty submission shows validation error
+    await user.click(screen.getByTestId('analyze-btn'));
+    expect(screen.getByTestId('validation-error')).toBeInTheDocument();
+
+    // Paste text & analyze
+    const textarea = screen.getByTestId('request-textarea');
+    await user.type(textarea, SAMPLE_TEXT);
+    await user.click(screen.getByTestId('analyze-btn'));
+
+    // Results render in all three columns + fallback banner + dropped count
+    await waitFor(() => {
+      expect(screen.getByTestId('column-confirmed')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('column-unclear')).toBeInTheDocument();
+    expect(screen.getByTestId('column-missing')).toBeInTheDocument();
+    expect(screen.getByTestId('fallback-banner')).toBeInTheDocument();
+    expect(screen.getByTestId('summary-dropped')).toHaveTextContent('1');
+
+    // Original text remains exact character-for-character
+    expect(screen.getByTestId('original-request-text').textContent).toBe(SAMPLE_TEXT);
+  });
+
+  it('supports two-way click tracing between highlights and cards', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.type(screen.getByTestId('request-textarea'), SAMPLE_TEXT);
+    await user.click(screen.getByTestId('analyze-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('card-U1')).toBeInTheDocument();
+    });
+
+    // Card -> Source highlight selection
+    await user.click(screen.getByTestId('card-U1'));
+    const highlightU1 = document.querySelector('[data-highlight-id="U1"]');
+    expect(highlightU1).toHaveClass('is-selected');
+    expect(highlightU1).toHaveAttribute('data-highlight-kind', 'contradiction');
+
+    // Source highlight -> Card selection
+    const highlightC1 = document.querySelector('[data-highlight-id="C1"]');
+    await user.click(highlightC1);
+    expect(screen.getByTestId('card-C1')).toHaveClass('is-selected');
+  });
+
+  it('enforces explicit human approval: pasting client answers never auto-approves', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.type(screen.getByTestId('request-textarea'), SAMPLE_TEXT);
+    await user.click(screen.getByTestId('analyze-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('card-U1')).toBeInTheDocument();
+    });
+
+    // Before approval, Confirmed C1 is NOT in the final brief's Approved section
+    const briefApproved = screen.getByTestId('brief-approved-section');
+    expect(briefApproved).toHaveTextContent('No requirements approved yet');
+
+    // Approve Confirmed C1 explicitly
+    await user.click(screen.getByTestId('approve-btn-C1'));
+    expect(screen.getByTestId('status-C1')).toHaveTextContent('Approved');
+    expect(briefApproved).toHaveTextContent('Approved Confirmed Requirements (1)');
+
+    // Paste client answer on Unclear U1 — must NOT auto-approve!
+    const u1Input = screen.getByTestId('clarification-input-U1');
+    await user.type(u1Input, 'Confirmed launch date is June 15.');
+    expect(screen.getByTestId('clarification-preview-U1')).toHaveTextContent(
+      'not yet approved'
+    );
+    expect(screen.getByTestId('card-U1')).toBeInTheDocument();
+    expect(briefApproved).toHaveTextContent('Approved Confirmed Requirements (1)');
+
+    // Click explicit Approve on U1 -> promotes to Confirmed & removes U1 from Unclear
+    await user.click(screen.getByTestId('promote-btn-U1'));
+    expect(screen.queryByTestId('card-U1')).not.toBeInTheDocument();
+    expect(briefApproved).toHaveTextContent('Approved Confirmed Requirements (2)');
+
+    // Paste client answer on Missing M1 -> does NOT auto-approve until clicked
+    await user.type(screen.getByTestId('clarification-input-M1'), 'Home, Menu, Contact');
+    expect(screen.getByTestId('card-M1')).toBeInTheDocument();
+    await user.click(screen.getByTestId('promote-btn-M1'));
+    expect(screen.queryByTestId('card-M1')).not.toBeInTheDocument();
+    expect(briefApproved).toHaveTextContent('Approved Confirmed Requirements (3)');
+    expect(briefApproved).toHaveTextContent('not present in original request');
+  });
+
+  it('copies questions, edits brief, copies brief, exports PDF, and toggles theme', async () => {
+    const user = userEvent.setup();
+    const writeTextSpy = vi
+      .spyOn(navigator.clipboard, 'writeText')
+      .mockResolvedValue(undefined);
+    render(<App />);
+
+    // Theme toggle works
+    expect(document.documentElement.getAttribute('data-theme')).toBe('light');
+    await user.click(screen.getByTestId('theme-toggle-btn'));
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+
+    // Run analysis
+    await user.type(screen.getByTestId('request-textarea'), SAMPLE_TEXT);
+    await user.click(screen.getByTestId('analyze-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('questions-panel')).toBeInTheDocument();
+    });
+
+    // Questions panel has Contradiction first & Copy Questions works
+    const questionsPanel = screen.getByTestId('questions-panel');
+    const firstQuestion = within(questionsPanel).getAllByTestId(/^question-/)[0];
+    expect(firstQuestion).toHaveAttribute('data-question-category', 'Contradiction');
+
+    await user.click(screen.getByTestId('copy-questions-btn'));
+    expect(writeTextSpy).toHaveBeenCalledTimes(1);
+    expect(writeTextSpy.mock.calls[0][0]).toContain('[Contradiction]');
+
+    // Edit brief title, approve item, add deliverable, edit brief text, copy brief
+    const titleInput = screen.getByTestId('brief-title-input');
+    await user.clear(titleInput);
+    await user.type(titleInput, 'Bakery Phase 1 Brief');
+
+    await user.click(screen.getByTestId('approve-btn-C1'));
+    await user.type(screen.getByTestId('new-deliverable-input'), 'Bakery Product Showcase');
+    await user.click(screen.getByTestId('add-deliverable-btn'));
+
+    const briefTextarea = screen.getByTestId('editable-brief-textarea');
+    expect(briefTextarea.value).toContain('Bakery Phase 1 Brief');
+    expect(briefTextarea.value).toContain('Bakery Product Showcase');
+    expect(briefTextarea.value).toContain('To be confirmed');
+
+    await user.click(screen.getByTestId('copy-brief-btn'));
+    expect(writeTextSpy).toHaveBeenCalledTimes(2);
+    expect(writeTextSpy.mock.calls[1][0]).toContain('Bakery Phase 1 Brief');
+
+    // Export PDF calls /api/export-pdf and triggers blob download
+    await user.click(screen.getByTestId('export-pdf-btn'));
+    await waitFor(() => {
+      expect(createObjectURLMock).toHaveBeenCalledTimes(1);
+    });
+    expect(global.fetch).toHaveBeenCalledWith(
+      expect.stringContaining('/api/export-pdf'),
+      expect.objectContaining({ method: 'POST' })
+    );
+
+    // New Analysis / Reset returns cleanly to input stage
+    await user.click(screen.getByTestId('new-analysis-btn'));
+    expect(screen.getByTestId('request-textarea')).toBeInTheDocument();
+  });
+
+  it('shows error state and working retry button when analysis fails', async () => {
+    global.fetch = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Network down'))
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => MOCK_ANALYSIS_RESPONSE,
+      });
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.type(screen.getByTestId('request-textarea'), SAMPLE_TEXT);
+    await user.click(screen.getByTestId('analyze-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('api-error')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByTestId('retry-analyze-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('column-confirmed')).toBeInTheDocument();
+    });
+  });
+});

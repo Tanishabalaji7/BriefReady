@@ -1,0 +1,62 @@
+"""FastAPI application entrypoint for BriefReady."""
+
+from __future__ import annotations
+
+from fastapi import FastAPI, Request, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from app.config import configure_logging, get_settings
+from app.routes.analyze import router as analyze_router
+from app.routes.export import router as export_router
+from app.routes.health import router as health_router
+
+
+def create_app() -> FastAPI:
+    settings = get_settings()
+    configure_logging(settings.log_level)
+
+    app = FastAPI(
+        title="BriefReady API",
+        description="Evidence-backed client requirement analysis and project brief generation API.",
+        version="2.0.0",
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.allowed_origins,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Content-Type", "Accept"],
+        expose_headers=["Content-Disposition"],
+    )
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_exception_handler(
+        request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        errors = exc.errors()
+        first_msg = errors[0].get("msg", "Invalid request payload.") if errors else "Invalid request payload."
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            content={
+                "detail": first_msg,
+                "errors": [
+                    {
+                        "loc": list(err.get("loc", [])),
+                        "msg": err.get("msg", "Validation error"),
+                    }
+                    for err in errors
+                ],
+            },
+        )
+
+    app.include_router(health_router)
+    app.include_router(analyze_router)
+    app.include_router(export_router)
+    return app
+
+
+app = create_app()
+

@@ -1,0 +1,686 @@
+"""ReportLab A4 PDF exporter for BriefReady project briefs."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from io import BytesIO
+from pathlib import Path
+from typing import Tuple
+from xml.sax.saxutils import escape
+
+from reportlab.lib import colors
+from reportlab.lib.enums import TA_LEFT
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.lib.units import mm
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.pdfgen import canvas
+from reportlab.platypus import (
+    HRFlowable,
+    Paragraph,
+    SimpleDocTemplate,
+    Spacer,
+    Table,
+    TableStyle,
+)
+
+from app.schemas.export import ExportPdfRequest
+
+# BriefReady Visual Identity
+NAVY = colors.HexColor("#010736")
+PERIWINKLE = colors.HexColor("#687EFF")
+STEEL_BLUE = colors.HexColor("#6D94C5")
+ICE_BLUE = colors.HexColor("#CBDCEB")
+SOFT_BEIGE = colors.HexColor("#FFF3E3")
+PALE_AQUA = colors.HexColor("#D5E8E6")
+WARM_CREAM = colors.HexColor("#FCF1D0")
+
+TEXT_DARK = colors.HexColor("#0F172A")
+TEXT_MUTED = colors.HexColor("#475569")
+BORDER_SUBTLE = colors.HexColor("#CBD5E1")
+GREEN_TEXT = colors.HexColor("#166534")
+GREEN_BG = colors.HexColor("#ECFDF5")
+AMBER_TEXT = colors.HexColor("#92400E")
+AMBER_BG = colors.HexColor("#FFFBEB")
+RED_TEXT = colors.HexColor("#991B1B")
+RED_BG = colors.HexColor("#FEF2F2")
+
+_FONT_CACHE: Tuple[str, str] | None = None
+
+
+def _resolve_fonts() -> Tuple[str, str]:
+    """Register a Unicode-capable TrueType font pair if available, else Helvetica."""
+    global _FONT_CACHE
+    if _FONT_CACHE is not None:
+        return _FONT_CACHE
+
+    candidate_pairs = [
+        # Linux (DejaVu)
+        (
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "BriefReadySans",
+            "BriefReadySans-Bold",
+        ),
+        # Linux (Liberation)
+        (
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "BriefReadySans",
+            "BriefReadySans-Bold",
+        ),
+        # macOS (Arial with full Latin/Unicode coverage)
+        (
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+            "BriefReadySans",
+            "BriefReadySans-Bold",
+        ),
+        # macOS fallback (Arial Unicode MS)
+        (
+            "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+            "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+            "BriefReadyUnicode",
+            "BriefReadyUnicode",
+        ),
+    ]
+
+    for reg_path, bold_path, reg_name, bold_name in candidate_pairs:
+        if Path(reg_path).is_file() and Path(bold_path).is_file():
+            try:
+                if reg_name not in pdfmetrics.getRegisteredFontNames():
+                    pdfmetrics.registerFont(TTFont(reg_name, reg_path))
+                if bold_name not in pdfmetrics.getRegisteredFontNames():
+                    pdfmetrics.registerFont(TTFont(bold_name, bold_path))
+                pdfmetrics.registerFontFamily(
+                    reg_name,
+                    normal=reg_name,
+                    bold=bold_name,
+                    italic=reg_name,
+                    boldItalic=bold_name,
+                )
+                _FONT_CACHE = (reg_name, bold_name)
+                return _FONT_CACHE
+            except Exception:
+                continue
+
+    _FONT_CACHE = ("Helvetica", "Helvetica-Bold")
+    return _FONT_CACHE
+
+
+def _safe(text: str | None) -> str:
+    """XML-escape arbitrary Unicode text for safe ReportLab Paragraph rendering."""
+    if not text:
+        return ""
+    return escape(text).replace("\r\n", "\n").replace("\r", "\n")
+
+
+class _NumberedCanvas(canvas.Canvas):
+    """Canvas subclass that renders page numbers and a scoping disclaimer on every page."""
+
+    def __init__(self, *args, font_regular: str = "Helvetica", **kwargs):
+        super().__init__(*args, **kwargs)
+        self._saved_page_states: list[dict] = []
+        self._font_regular = font_regular
+
+    def showPage(self):
+        self._saved_page_states.append(dict(self.__dict__))
+        self._startPage()
+
+    def save(self):
+        total_pages = len(self._saved_page_states)
+        for state in self._saved_page_states:
+            self.__dict__.update(state)
+            self._draw_footer(total_pages)
+            super().showPage()
+        super().save()
+
+    def _draw_footer(self, total_pages: int):
+        page_width, _ = A4
+        self.saveState()
+        self.setStrokeColor(ICE_BLUE)
+        self.setLineWidth(0.6)
+        self.line(18 * mm, 16 * mm, page_width - 18 * mm, 16 * mm)
+
+        self.setFont(self._font_regular, 7.5)
+        self.setFillColor(TEXT_MUTED)
+        self.drawString(
+            18 * mm,
+            11.5 * mm,
+            "BriefReady Project Brief — Working scoping document only; not a legal contract.",
+        )
+        self.drawRightString(
+            page_width - 18 * mm,
+            11.5 * mm,
+            f"Page {self._pageNumber} of {total_pages}",
+        )
+        self.restoreState()
+
+
+def generate_brief_pdf(payload: ExportPdfRequest) -> bytes:
+    """Build and return the A4 BriefReady project brief as PDF bytes."""
+    font_regular, font_bold = _resolve_fonts()
+    buffer = BytesIO()
+    page_width, _ = A4
+    margin_x = 18 * mm
+    usable_width = page_width - 2 * margin_x
+
+    doc = SimpleDocTemplate(
+        buffer,
+        pagesize=A4,
+        leftMargin=margin_x,
+        rightMargin=margin_x,
+        topMargin=18 * mm,
+        bottomMargin=22 * mm,
+        title=f"BriefReady — {payload.project_title}",
+        author="BriefReady",
+    )
+
+    base = getSampleStyleSheet()
+    styles = {
+        "brand": ParagraphStyle(
+            "Brand",
+            parent=base["Normal"],
+            fontName=font_bold,
+            fontSize=9,
+            leading=12,
+            textColor=ICE_BLUE,
+            spaceAfter=2,
+        ),
+        "title": ParagraphStyle(
+            "DocTitle",
+            parent=base["Title"],
+            fontName=font_bold,
+            fontSize=19,
+            leading=24,
+            textColor=colors.white,
+            alignment=TA_LEFT,
+            spaceAfter=4,
+        ),
+        "subtitle": ParagraphStyle(
+            "DocSubtitle",
+            parent=base["Normal"],
+            fontName=font_regular,
+            fontSize=9,
+            leading=13,
+            textColor=ICE_BLUE,
+        ),
+        "h2": ParagraphStyle(
+            "SectionHeading",
+            parent=base["Heading2"],
+            fontName=font_bold,
+            fontSize=12.5,
+            leading=16,
+            textColor=NAVY,
+            spaceBefore=12,
+            spaceAfter=4,
+            keepWithNext=True,
+        ),
+        "body": ParagraphStyle(
+            "Body",
+            parent=base["Normal"],
+            fontName=font_regular,
+            fontSize=9.5,
+            leading=14,
+            textColor=TEXT_DARK,
+            spaceAfter=4,
+            wordWrap="CJK",
+        ),
+        "muted": ParagraphStyle(
+            "Muted",
+            parent=base["Normal"],
+            fontName=font_regular,
+            fontSize=8.5,
+            leading=12,
+            textColor=TEXT_MUTED,
+            spaceAfter=4,
+        ),
+        "section_intro": ParagraphStyle(
+            "SectionIntro",
+            parent=base["Normal"],
+            fontName=font_regular,
+            fontSize=8.5,
+            leading=12,
+            textColor=TEXT_MUTED,
+            spaceAfter=4,
+            keepWithNext=True,
+        ),
+        "quote_line": ParagraphStyle(
+            "QuoteLine",
+            parent=base["Normal"],
+            fontName=font_regular,
+            fontSize=9.2,
+            leading=13.5,
+            textColor=TEXT_DARK,
+            leftIndent=8,
+            rightIndent=6,
+            spaceAfter=3,
+        ),
+        "table_header": ParagraphStyle(
+            "TableHeader",
+            parent=base["Normal"],
+            fontName=font_bold,
+            fontSize=8.5,
+            leading=11.5,
+            textColor=colors.white,
+        ),
+        "table_cell": ParagraphStyle(
+            "TableCell",
+            parent=base["Normal"],
+            fontName=font_regular,
+            fontSize=8.7,
+            leading=12.5,
+            textColor=TEXT_DARK,
+        ),
+        "table_cell_bold": ParagraphStyle(
+            "TableCellBold",
+            parent=base["Normal"],
+            fontName=font_bold,
+            fontSize=8.7,
+            leading=12.5,
+            textColor=NAVY,
+        ),
+    }
+
+    story = []
+    generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    mode_label = (
+        "Gemini AI Analysis"
+        if payload.analysis_mode == "gemini"
+        else "Deterministic Fallback Analysis"
+    )
+
+    # 1. Header Banner
+    header_content = [
+        [Paragraph("BRIEFREADY • EVIDENCE-BACKED PROJECT BRIEF", styles["brand"])],
+        [Paragraph(_safe(payload.project_title), styles["title"])],
+        [
+            Paragraph(
+                f"Generated {generated_at} &nbsp;|&nbsp; Source Mode: {mode_label} &nbsp;|&nbsp; "
+                f"Approved Scope Items: {len(payload.approved_requirements)} &nbsp;|&nbsp; "
+                f"Open Items (To Be Confirmed): {len(payload.unresolved_items) + len(payload.missing_decisions)}",
+                styles["subtitle"],
+            )
+        ],
+    ]
+    header_table = Table(header_content, colWidths=[usable_width])
+    header_table.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, -1), NAVY),
+                ("LEFTPADDING", (0, 0), (-1, -1), 14),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 14),
+                ("TOPPADDING", (0, 0), (0, 0), 12),
+                ("BOTTOMPADDING", (0, -1), (-1, -1), 12),
+                ("TOPPADDING", (0, 1), (-1, -1), 2),
+                ("BOTTOMPADDING", (0, 0), (-1, -2), 2),
+            ]
+        )
+    )
+    story.append(header_table)
+    story.append(Spacer(1, 5))
+
+    # Non-legal-contract notice box
+    notice_table = Table(
+        [
+            [
+                Paragraph(
+                    "<b>Scope Discipline Notice:</b> Only explicitly human-approved requirements appear in "
+                    "the Approved Scope section below. All unresolved ambiguities and missing decisions are "
+                    "marked <b>To be confirmed</b>. This brief is a working alignment draft, not a legal contract.",
+                    styles["muted"],
+                )
+            ]
+        ],
+        colWidths=[usable_width],
+    )
+    notice_table.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, -1), SOFT_BEIGE),
+                ("LINEBEFORE", (0, 0), (0, -1), 3, PERIWINKLE),
+                ("LEFTPADDING", (0, 0), (-1, -1), 10),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+                ("TOPPADDING", (0, 0), (-1, -1), 6),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+            ]
+        )
+    )
+    story.append(notice_table)
+
+    if payload.summary_notes and payload.summary_notes.strip():
+        story.append(Spacer(1, 6))
+        story.append(Paragraph("Project Overview & Notes", styles["h2"]))
+        story.append(HRFlowable(width="100%", thickness=0.8, color=ICE_BLUE, spaceAfter=6))
+        for para_line in payload.summary_notes.strip().split("\n"):
+            if para_line.strip():
+                story.append(Paragraph(_safe(para_line), styles["body"]))
+
+    def add_section_heading(title: str):
+        story.append(Paragraph(title, styles["h2"]))
+        story.append(HRFlowable(width="100%", thickness=1.0, color=STEEL_BLUE, spaceAfter=6))
+
+    # 2. Original Client Request (preserved verbatim; split cleanly across paragraphs for multi-page flow)
+    add_section_heading("1. Original Client Request (Verbatim)")
+    story.append(
+        Paragraph(
+            "Preserved exactly as received from the client. Highlighted evidence and clarifications below reference this source record.",
+            styles["muted"],
+        )
+    )
+    raw_lines = payload.original_request.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    # Build one flowable row per paragraph/line so arbitrarily long requests split smoothly across pages
+    for raw_line in raw_lines:
+        display_line = _safe(raw_line) if raw_line.strip() else "&nbsp;"
+        line_box = Table(
+            [[Paragraph(display_line, styles["quote_line"])]],
+            colWidths=[usable_width],
+        )
+        line_box.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F8FAFC")),
+                    ("LINEBEFORE", (0, 0), (0, -1), 2.5, STEEL_BLUE),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 8),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+                    ("TOPPADDING", (0, 0), (-1, -1), 2),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+                ]
+            )
+        )
+        story.append(line_box)
+    story.append(Spacer(1, 4))
+
+    # 3. Approved Confirmed Requirements
+    add_section_heading("2. Approved Confirmed Requirements")
+    if not payload.approved_requirements:
+        story.append(
+            Paragraph(
+                "<i>No requirements have been explicitly approved yet. Unapproved draft items are excluded from agreed scope.</i>",
+                styles["muted"],
+            )
+        )
+    else:
+        rows = [
+            [
+                Paragraph("ID", styles["table_header"]),
+                Paragraph("Approved Requirement", styles["table_header"]),
+                Paragraph("Basis & Evidence Distinction", styles["table_header"]),
+            ]
+        ]
+        for item in payload.approved_requirements:
+            if item.source_type == "original":
+                evidence_html = (
+                    f"<b>Source:</b> Original request<br/>"
+                    f"<b>Verbatim evidence:</b> &ldquo;{_safe(item.evidence_phrase or '')}&rdquo;"
+                )
+            elif item.source_type == "clarification_unclear":
+                parts = ["<b>Source:</b> Approved client clarification (resolved ambiguity)"]
+                if item.evidence_phrase:
+                    parts.append(
+                        f"<b>Original wording:</b> &ldquo;{_safe(item.evidence_phrase)}&rdquo;"
+                    )
+                if item.client_answer:
+                    parts.append(f"<b>Client clarification:</b> {_safe(item.client_answer)}")
+                evidence_html = "<br/>".join(parts)
+            else:
+                parts = [
+                    "<b>Source:</b> Approved client clarification (decision absent from original request)"
+                ]
+                if item.original_question:
+                    parts.append(f"<b>Original decision:</b> {_safe(item.original_question)}")
+                if item.client_answer:
+                    parts.append(f"<b>Client clarification:</b> {_safe(item.client_answer)}")
+                evidence_html = "<br/>".join(parts)
+
+            rows.append(
+                [
+                    Paragraph(_safe(item.id), styles["table_cell_bold"]),
+                    Paragraph(_safe(item.requirement), styles["table_cell"]),
+                    Paragraph(evidence_html, styles["table_cell"]),
+                ]
+            )
+
+        approved_table = Table(
+            rows,
+            colWidths=[16 * mm, usable_width * 0.44, usable_width - 16 * mm - usable_width * 0.44],
+            repeatRows=1,
+        )
+        approved_table.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, 0), NAVY),
+                    ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, GREEN_BG]),
+                    ("GRID", (0, 0), (-1, -1), 0.5, BORDER_SUBTLE),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 6),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+                    ("TOPPADDING", (0, 0), (-1, -1), 5),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                ]
+            )
+        )
+        story.append(approved_table)
+
+    # 4. Deliverables Checklist
+    add_section_heading("3. Deliverables Checklist")
+    if not payload.deliverables:
+        story.append(
+            Paragraph(
+                "<i>No deliverables listed yet. Add deliverables once core requirements are approved.</i>",
+                styles["muted"],
+            )
+        )
+    else:
+        deliv_rows = [
+            [
+                Paragraph("Status", styles["table_header"]),
+                Paragraph("Deliverable", styles["table_header"]),
+            ]
+        ]
+        for deliv in payload.deliverables:
+            mark = "[x] Ready" if deliv.completed else "[ ] Planned"
+            deliv_rows.append(
+                [
+                    Paragraph(mark, styles["table_cell_bold"]),
+                    Paragraph(_safe(deliv.text), styles["table_cell"]),
+                ]
+            )
+        deliv_table = Table(
+            deliv_rows,
+            colWidths=[24 * mm, usable_width - 24 * mm],
+            repeatRows=1,
+        )
+        deliv_table.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, 0), STEEL_BLUE),
+                    ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, PALE_AQUA]),
+                    ("GRID", (0, 0), (-1, -1), 0.5, BORDER_SUBTLE),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 6),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+                    ("TOPPADDING", (0, 0), (-1, -1), 5),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                ]
+            )
+        )
+        story.append(deliv_table)
+
+    # 5. Unresolved Requirements (To be confirmed)
+    add_section_heading("4. Unresolved Requirements (To Be Confirmed)")
+    if not payload.unresolved_items:
+        story.append(
+            Paragraph(
+                "<i>All previously identified ambiguities and contradictions have been resolved.</i>",
+                styles["muted"],
+            )
+        )
+    else:
+        story.append(
+            Paragraph(
+                "These items were mentioned in the original request but remain ambiguous, risky, or contradictory. "
+                "Status: <b>To be confirmed</b>.",
+                styles["section_intro"],
+            )
+        )
+        unclear_rows = [
+            [
+                Paragraph("ID & Status", styles["table_header"]),
+                Paragraph("Ambiguity Tag", styles["table_header"]),
+                Paragraph("Item, Original Wording & Explanation", styles["table_header"]),
+            ]
+        ]
+        row_styles = [
+            ("BACKGROUND", (0, 0), (-1, 0), NAVY),
+            ("GRID", (0, 0), (-1, -1), 0.5, BORDER_SUBTLE),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 6),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+            ("TOPPADDING", (0, 0), (-1, -1), 5),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+        ]
+        for idx, item in enumerate(payload.unresolved_items, start=1):
+            is_contradiction = item.ambiguity_tag.lower() == "contradiction"
+            bg = RED_BG if is_contradiction else AMBER_BG
+            row_styles.append(("BACKGROUND", (0, idx), (-1, idx), bg))
+
+            details_parts = [f"<b>{_safe(item.requirement)}</b>"]
+            if item.evidence_phrase:
+                details_parts.append(
+                    f"<b>Original wording:</b> &ldquo;{_safe(item.evidence_phrase)}&rdquo;"
+                )
+            details_parts.append(f"<b>Why unclear:</b> {_safe(item.explanation)}")
+
+            unclear_rows.append(
+                [
+                    Paragraph(f"<b>{_safe(item.id)}</b><br/>To be confirmed", styles["table_cell"]),
+                    Paragraph(f"<b>{_safe(item.ambiguity_tag)}</b>", styles["table_cell"]),
+                    Paragraph("<br/>".join(details_parts), styles["table_cell"]),
+                ]
+            )
+
+        unclear_table = Table(
+            unclear_rows,
+            colWidths=[28 * mm, 36 * mm, usable_width - 64 * mm],
+            repeatRows=1,
+        )
+        unclear_table.setStyle(TableStyle(row_styles))
+        story.append(unclear_table)
+
+    # 6. Missing Decisions (To be confirmed)
+    add_section_heading("5. Missing Decisions (To Be Confirmed)")
+    if not payload.missing_decisions:
+        story.append(
+            Paragraph(
+                "<i>No open missing decisions remain.</i>",
+                styles["muted"],
+            )
+        )
+    else:
+        story.append(
+            Paragraph(
+                "The following project decisions were not provided in the original request. "
+                "They are open questions — <b>not</b> confirmed requirements. Status: <b>To be confirmed</b>.",
+                styles["section_intro"],
+            )
+        )
+        missing_rows = [
+            [
+                Paragraph("ID & Status", styles["table_header"]),
+                Paragraph("Missing Decision", styles["table_header"]),
+                Paragraph("Why It Matters", styles["table_header"]),
+            ]
+        ]
+        for item in payload.missing_decisions:
+            missing_rows.append(
+                [
+                    Paragraph(f"<b>{_safe(item.id)}</b><br/>To be confirmed", styles["table_cell"]),
+                    Paragraph(f"<b>{_safe(item.decision)}</b>", styles["table_cell"]),
+                    Paragraph(_safe(item.why_it_matters), styles["table_cell"]),
+                ]
+            )
+        missing_table = Table(
+            missing_rows,
+            colWidths=[28 * mm, usable_width * 0.34, usable_width - 28 * mm - usable_width * 0.34],
+            repeatRows=1,
+        )
+        missing_table.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, 0), STEEL_BLUE),
+                    ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F8FAFC")]),
+                    ("GRID", (0, 0), (-1, -1), 0.5, BORDER_SUBTLE),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 6),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+                    ("TOPPADDING", (0, 0), (-1, -1), 5),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                ]
+            )
+        )
+        story.append(missing_table)
+
+    # 7. Questions Requiring Client Clarification
+    add_section_heading("6. Questions Requiring Client Clarification")
+    if not payload.questions:
+        story.append(
+            Paragraph(
+                "<i>No open clarification questions remain.</i>",
+                styles["muted"],
+            )
+        )
+    else:
+        sorted_qs = sorted(
+            payload.questions,
+            key=lambda q: (0 if q.category.lower() == "contradiction" else 1, q.priority),
+        )
+        q_rows = [
+            [
+                Paragraph("Priority", styles["table_header"]),
+                Paragraph("Category", styles["table_header"]),
+                Paragraph("Question & Context", styles["table_header"]),
+            ]
+        ]
+        q_styles = [
+            ("BACKGROUND", (0, 0), (-1, 0), NAVY),
+            ("GRID", (0, 0), (-1, -1), 0.5, BORDER_SUBTLE),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 6),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+            ("TOPPADDING", (0, 0), (-1, -1), 5),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+        ]
+        for idx, q in enumerate(sorted_qs, start=1):
+            if q.category.lower() == "contradiction":
+                q_styles.append(("BACKGROUND", (0, idx), (-1, idx), RED_BG))
+            elif idx % 2 == 0:
+                q_styles.append(("BACKGROUND", (0, idx), (-1, idx), colors.HexColor("#F8FAFC")))
+
+            q_body = f"<b>{_safe(q.question)}</b>"
+            if q.reason:
+                q_body += f"<br/><font color='#475569'>Reason: {_safe(q.reason)}</font>"
+            q_rows.append(
+                [
+                    Paragraph(f"<b>P{q.priority}</b> ({_safe(q.id)})", styles["table_cell"]),
+                    Paragraph(_safe(q.category), styles["table_cell"]),
+                    Paragraph(q_body, styles["table_cell"]),
+                ]
+            )
+        q_table = Table(
+            q_rows,
+            colWidths=[22 * mm, 36 * mm, usable_width - 58 * mm],
+            repeatRows=1,
+        )
+        q_table.setStyle(TableStyle(q_styles))
+        story.append(q_table)
+
+    doc.build(
+        story,
+        canvasmaker=lambda *args, **kwargs: _NumberedCanvas(
+            *args, font_regular=font_regular, **kwargs
+        ),
+    )
+    return buffer.getvalue()
+

@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# Node / Vite
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Environment secrets
+.env
+backend/.env
+frontend/.env
+*.env.local
+
+# Logs & OS
+*.log
+.DS_Store
+Thumbs.db
+coverage/
+
