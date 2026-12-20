@@ -99,15 +99,44 @@ describe('BriefReady Frontend Workflow (Tabbed Analysis Workspace)', () => {
     window.URL.createObjectURL = createObjectURLMock;
     window.URL.revokeObjectURL = revokeObjectURLMock;
 
-    global.fetch = vi.fn(async (url) => {
-      if (String(url).includes('/api/analyze')) {
+    global.fetch = vi.fn(async (url, opts = {}) => {
+      const u = String(url);
+      const method = (opts.method || 'GET').toUpperCase();
+      if (u.includes('/api/auth/me')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            id: 'user-test-1',
+            email: 'tester@example.com',
+            created_at: '2026-12-20T00:00:00Z',
+          }),
+        };
+      }
+      if (u.includes('/api/history')) {
+        if (method === 'POST') {
+          return {
+            ok: true,
+            status: 201,
+            json: async () => ({
+              id: 'hist-mock-1',
+              title: 'Mock',
+              created_at: '2026-12-20T00:00:00Z',
+              updated_at: '2026-12-20T00:00:00Z',
+              status: 'in_review',
+            }),
+          };
+        }
+        return { ok: true, status: 200, json: async () => [] };
+      }
+      if (u.includes('/api/analyze')) {
         return {
           ok: true,
           status: 200,
           json: async () => MOCK_ANALYSIS_RESPONSE,
         };
       }
-      if (String(url).includes('/api/export-pdf')) {
+      if (u.includes('/api/export-pdf')) {
         return {
           ok: true,
           status: 200,
@@ -130,11 +159,13 @@ describe('BriefReady Frontend Workflow (Tabbed Analysis Workspace)', () => {
     render(<App />);
 
     // Empty submission shows validation error
-    await user.click(screen.getByTestId('analyze-btn'));
+    const analyzeBtn = await screen.findByTestId('analyze-btn');
+    await user.click(analyzeBtn);
     expect(screen.getByTestId('validation-error')).toBeInTheDocument();
 
     // Paste text & analyze
-    await user.type(screen.getByTestId('request-textarea'), SAMPLE_TEXT);
+    const textarea = await screen.findByTestId('request-textarea');
+    await user.type(textarea, SAMPLE_TEXT);
     await user.click(screen.getByTestId('analyze-btn'));
 
     // Defaults to Confirmed tab with exact counts on all 3 tabs
@@ -173,7 +204,8 @@ describe('BriefReady Frontend Workflow (Tabbed Analysis Workspace)', () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.type(screen.getByTestId('request-textarea'), SAMPLE_TEXT);
+    const textarea = await screen.findByTestId('request-textarea');
+    await user.type(textarea, SAMPLE_TEXT);
     await user.click(screen.getByTestId('analyze-btn'));
 
     await waitFor(() => {
@@ -203,7 +235,8 @@ describe('BriefReady Frontend Workflow (Tabbed Analysis Workspace)', () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.type(screen.getByTestId('request-textarea'), SAMPLE_TEXT);
+    const textarea = await screen.findByTestId('request-textarea');
+    await user.type(textarea, SAMPLE_TEXT);
     await user.click(screen.getByTestId('analyze-btn'));
 
     await waitFor(() => {
@@ -271,7 +304,8 @@ describe('BriefReady Frontend Workflow (Tabbed Analysis Workspace)', () => {
     expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
 
     // Run analysis
-    await user.type(screen.getByTestId('request-textarea'), SAMPLE_TEXT);
+    const textarea = await screen.findByTestId('request-textarea');
+    await user.type(textarea, SAMPLE_TEXT);
     await user.click(screen.getByTestId('analyze-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('questions-panel')).toBeInTheDocument();
@@ -320,19 +354,37 @@ describe('BriefReady Frontend Workflow (Tabbed Analysis Workspace)', () => {
   });
 
   it('shows error state and working retry button when analysis fails', async () => {
-    global.fetch = vi
-      .fn()
-      .mockRejectedValueOnce(new Error('Network down'))
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => MOCK_ANALYSIS_RESPONSE,
-      });
+    let analyzeAttempts = 0;
+    global.fetch = vi.fn(async (url) => {
+      const u = String(url);
+      if (u.includes('/api/auth/me')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ id: 'u1', email: 'tester@example.com', created_at: '2026-12-20T00:00:00Z' }),
+        };
+      }
+      if (u.includes('/api/history')) {
+        return { ok: true, status: 200, json: async () => [] };
+      }
+      if (u.includes('/api/analyze')) {
+        analyzeAttempts += 1;
+        if (analyzeAttempts === 1) {
+          throw new Error('Network down');
+        }
+        return { ok: true, status: 200, json: async () => MOCK_ANALYSIS_RESPONSE };
+      }
+      throw new Error(`Unexpected fetch: ${u}`);
+    });
 
     const user = userEvent.setup();
     render(<App />);
 
-    await user.type(screen.getByTestId('request-textarea'), SAMPLE_TEXT);
+    await waitFor(() => {
+      expect(screen.getByTestId('request-textarea')).toBeInTheDocument();
+    });
+    const textarea = await screen.findByTestId('request-textarea');
+    await user.type(textarea, SAMPLE_TEXT);
     await user.click(screen.getByTestId('analyze-btn'));
 
     await waitFor(() => {

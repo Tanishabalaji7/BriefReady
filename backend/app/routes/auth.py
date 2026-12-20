@@ -82,13 +82,8 @@ def post_verify_code(
     return user
 
 
-@router.get(
-    "/me",
-    response_model=UserResponse,
-    status_code=status.HTTP_200_OK,
-)
-def get_current_user(request: Request) -> UserResponse:
-    """Return the authenticated user from the signed session cookie or 401."""
+def require_current_user(request: Request) -> UserResponse:
+    """FastAPI dependency returning the authenticated user or raising 401."""
     token = request.cookies.get(SESSION_COOKIE_NAME)
     user = verify_session_token(token)
     if user is None:
@@ -97,6 +92,16 @@ def get_current_user(request: Request) -> UserResponse:
             detail="Not authenticated.",
         )
     return user
+
+
+@router.get(
+    "/me",
+    response_model=UserResponse,
+    status_code=status.HTTP_200_OK,
+)
+def get_current_user(request: Request) -> UserResponse:
+    """Return the authenticated user from the signed session cookie or 401."""
+    return require_current_user(request)
 
 
 @router.post(

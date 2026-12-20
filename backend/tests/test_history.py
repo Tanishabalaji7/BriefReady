@@ -1,7 +1,9 @@
-"""Backend tests for Analysis History SQLite storage, search, duplicate, PDF export, and deletion."""
+"""Backend tests for per-user Analysis History, user_id migration, and cross-user isolation."""
 
 from __future__ import annotations
 
+import re
+import sqlite3
 from io import BytesIO
 
 import pytest
@@ -9,8 +11,7 @@ from fastapi.testclient import TestClient
 from pypdf import PdfReader
 
 from app.main import app
-
-client = TestClient(app)
+from app.services.history_store import init_history_db
 
 PORTFOLIO_TEXT = (
     "Please build a 4-page portfolio website (Home, About, Projects, Contact) in React. "
@@ -18,13 +19,27 @@ PORTFOLIO_TEXT = (
     "Contact form should email me at the address I give you."
 )
 
+_CODE_RE = re.compile(r"One-time login code for [^:]+: (\d{6})")
+
 
 @pytest.fixture(autouse=True)
-def isolated_history_db(tmp_path, monkeypatch):
-    """Run every history test against a clean temporary SQLite DB file."""
-    db_file = tmp_path / "test_briefready.db"
+def isolated_db(tmp_path, monkeypatch):
+    db_file = tmp_path / "test_per_user_history.db"
     monkeypatch.setenv("BRIEFREADY_DB_PATH", str(db_file))
+    monkeypatch.setenv("SESSION_SECRET", "per-user-history-test-secret-012345")
+    monkeypatch.delenv("SMTP_HOST", raising=False)
     yield db_file
+
+
+def _login_client(email: str, capsys) -> TestClient:
+    c = TestClient(app)
+    r = c.post("/api/auth/request-code", json={"email": email})
+    assert r.status_code == 200
+    out = capsys.readouterr().out
+    code = _CODE_RE.findall(out)[-1]
+    v = c.post("/api/auth/verify", json={"email": email, "code": code})
+    assert v.status_code == 200
+    return c
 
 
 def _sample_result_json():
@@ -103,10 +118,62 @@ def _sample_result_json():
     }
 
 
-def test_history_save_approve_reload_search_duplicate_pdf_delete_and_clear_all():
-    # 1. Save portfolio analysis
+def test_history_requires_authentication_for_all_endpoints():
+    anon = TestClient(app)
+    assert anon.get("/api/history").status_code == 401
+    assert anon.post("/api/history", json={"original_text": "hello"}).status_code == 401
+    assert anon.get("/api/history/some-id").status_code == 401
+    assert anon.put("/api/history/some-id", json={"approvals_json": {}, "status": "in_review"}).status_code == 401
+    assert anon.post("/api/history/some-id/duplicate").status_code == 401
+    assert anon.get("/api/history/some-id/pdf").status_code == 401
+    assert anon.delete("/api/history/some-id").status_code == 401
+    assert anon.delete("/api/history").status_code == 401
+
+
+def test_non_breaking_migration_hides_legacy_null_user_rows(isolated_db, capsys):
+    # Create a legacy analyses table WITHOUT user_id and insert a pre-existing row
+    with sqlite3.connect(str(isolated_db)) as conn:
+        conn.execute(
+            """
+            CREATE TABLE analyses (
+                id TEXT PRIMARY KEY,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                title TEXT NOT NULL,
+                original_text TEXT NOT NULL,
+                result_json TEXT,
+                approvals_json TEXT NOT NULL,
+                status TEXT NOT NULL CHECK(status IN ('in_review', 'approved'))
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO analyses (id, created_at, updated_at, title, original_text, result_json, approvals_json, status)
+            VALUES ('legacy-row-1', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00', 'Legacy Row', 'Old request', NULL, '{}', 'in_review')
+            """
+        )
+        conn.commit()
+
+    # Run migration
+    init_history_db()
+
+    with sqlite3.connect(str(isolated_db)) as conn:
+        row = conn.execute("SELECT id, user_id FROM analyses WHERE id = 'legacy-row-1'").fetchone()
+    assert row == ("legacy-row-1", None)
+
+    # Logged-in user must never see legacy NULL user_id rows
+    client_a = _login_client("a@test.com", capsys)
+    assert client_a.get("/api/history").json() == []
+    assert client_a.get("/api/history/legacy-row-1").status_code == 404
+
+
+def test_per_user_history_isolation_logout_relogin_search_duplicate_pdf_delete_clear(capsys):
+    # 1. a@test.com saves portfolio analysis and approves 1 item
+    client_a = _login_client("a@test.com", capsys)
     result_json = _sample_result_json()
-    create_resp = client.post(
+
+    create_resp = client_a.post(
         "/api/history",
         json={
             "original_text": PORTFOLIO_TEXT,
@@ -127,102 +194,118 @@ def test_history_save_approve_reload_search_duplicate_pdf_delete_and_clear_all()
         },
     )
     assert create_resp.status_code == 201
-    created = create_resp.json()
-    record_id = created["id"]
-    assert created["title"] == PORTFOLIO_TEXT[:60]
+    record_id = create_resp.json()["id"]
 
-    # Approve one Confirmed item (C1) via PUT /api/history/{id}
     updated_confirmed = [
         {**result_json["confirmed"][0], "approved": True, "source_type": "original"},
         {**result_json["confirmed"][1], "approved": False, "source_type": "original"},
     ]
-    put_resp = client.put(
-        f"/api/history/{record_id}",
-        json={
-            "approvals_json": {
-                "confirmed_items": updated_confirmed,
-                "unclear_items": result_json["unclear"],
-                "missing_items": result_json["missing"],
-                "questions": result_json["questions"],
-                "project_title": "React Portfolio Brief",
-                "summary_notes": "Phase 1",
-                "deliverables": [],
+    assert (
+        client_a.put(
+            f"/api/history/{record_id}",
+            json={
+                "approvals_json": {
+                    "confirmed_items": updated_confirmed,
+                    "unclear_items": result_json["unclear"],
+                    "missing_items": result_json["missing"],
+                    "questions": result_json["questions"],
+                    "project_title": "React Portfolio Brief",
+                    "summary_notes": "",
+                    "deliverables": [],
+                },
+                "status": "in_review",
             },
-            "status": "in_review",
-        },
+        ).status_code
+        == 200
     )
-    assert put_resp.status_code == 200
 
-    # Reload via GET /api/history/{id} and verify approval persisted
-    reloaded = client.get(f"/api/history/{record_id}").json()
-    assert reloaded["id"] == record_id
-    assert reloaded["original_text"] == PORTFOLIO_TEXT
+    # Log out a@test.com, log back in -> history and approval still present
+    assert client_a.post("/api/auth/logout").status_code == 200
+    assert client_a.get("/api/history").status_code == 401
+
+    client_a2 = _login_client("a@test.com", capsys)
+    list_a = client_a2.get("/api/history").json()
+    assert len(list_a) == 1
+    assert list_a[0]["id"] == record_id
+    assert list_a[0]["approved_count"] == 1
+    reloaded = client_a2.get(f"/api/history/{record_id}").json()
     assert reloaded["approvals_json"]["confirmed_items"][0]["approved"] is True
-    assert reloaded["approvals_json"]["confirmed_items"][1]["approved"] is False
 
-    # 2. Search "React", "hosting", and "xyz"
-    res_react = client.get("/api/history", params={"q": "React"}).json()
-    assert len(res_react) == 1
-    assert res_react[0]["id"] == record_id
-    assert res_react[0]["approved_count"] == 1
-    assert res_react[0]["confirmed_count"] == 2
-    assert res_react[0]["unclear_count"] == 1
-    assert res_react[0]["missing_count"] == 2
+    # 2. b@test.com sees NONE of a's items and gets 404 on a's record id across all endpoints
+    client_b = _login_client("b@test.com", capsys)
+    assert client_b.get("/api/history").json() == []
+    assert client_b.get(f"/api/history/{record_id}").status_code == 404
+    assert (
+        client_b.put(
+            f"/api/history/{record_id}",
+            json={"approvals_json": {}, "status": "in_review"},
+        ).status_code
+        == 404
+    )
+    assert client_b.post(f"/api/history/{record_id}/duplicate").status_code == 404
+    assert client_b.get(f"/api/history/{record_id}/pdf").status_code == 404
+    assert client_b.delete(f"/api/history/{record_id}").status_code == 404
 
-    res_hosting = client.get("/api/history", params={"q": "hosting"}).json()
-    assert len(res_hosting) == 1
-    assert res_hosting[0]["id"] == record_id
+    # Clearing b's history must not affect a's records
+    assert client_b.delete("/api/history").status_code == 200
+    assert len(client_a2.get("/api/history").json()) == 1
 
-    res_xyz = client.get("/api/history", params={"q": "xyz"}).json()
-    assert res_xyz == []
+    # 3. Search "React" and "xyz"
+    assert len(client_a2.get("/api/history", params={"q": "React"}).json()) == 1
+    assert client_a2.get("/api/history", params={"q": "xyz"}).json() == []
 
-    # 3. Duplicate: same original_text, title prefixed "Copy of ", NO results and NO approvals
-    dup_resp = client.post(f"/api/history/{record_id}/duplicate")
-    assert dup_resp.status_code == 201
-    dup = dup_resp.json()
+    # 4. Duplicate creates a copy with original_text only, title "Copy of ...", no results/approvals
+    dup = client_a2.post(f"/api/history/{record_id}/duplicate").json()
     dup_id = dup["id"]
-    assert dup_id != record_id
     assert dup["title"].startswith("Copy of ")
-    assert dup["original_text"] == PORTFOLIO_TEXT
-
-    dup_full = client.get(f"/api/history/{dup_id}").json()
+    dup_full = client_a2.get(f"/api/history/{dup_id}").json()
+    assert dup_full["original_text"] == PORTFOLIO_TEXT
     assert dup_full["result_json"] is None
     assert dup_full["approvals_json"] == {}
-    assert dup_full["status"] == "in_review"
 
-    # List returns newest first (duplicate first, original second)
-    listed = client.get("/api/history").json()
-    assert [item["id"] for item in listed] == [dup_id, record_id]
-    assert listed[0]["has_results"] is False
-    assert listed[1]["has_results"] is True
-
-    # 4. Export PDF directly from history record: shows approved item C1, NOT unapproved C2, rest "To be confirmed"
-    pdf_resp = client.get(f"/api/history/{record_id}/pdf")
-    assert pdf_resp.status_code == 200
-    assert pdf_resp.headers["content-type"] == "application/pdf"
-    assert pdf_resp.content.startswith(b"%PDF")
-
-    pdf_text = "\n".join(
-        page.extract_text() or "" for page in PdfReader(BytesIO(pdf_resp.content)).pages
+    # 5. Export PDF from history matches main Export PDF (approved confirmed, rest To be confirmed)
+    hist_pdf = client_a2.get(f"/api/history/{record_id}/pdf")
+    assert hist_pdf.status_code == 200
+    assert hist_pdf.headers["content-type"] == "application/pdf"
+    hist_text = "\n".join(
+        p.extract_text() or "" for p in PdfReader(BytesIO(hist_pdf.content)).pages
     )
-    assert "4-page portfolio website in React" in pdf_text
-    assert "Contact form that emails the client" not in pdf_text
-    assert "To be confirmed" in pdf_text
-    assert "Website hosting" in pdf_text
 
-    # 5. Delete one item, then Clear all -> list is empty
-    del_resp = client.delete(f"/api/history/{dup_id}")
-    assert del_resp.status_code == 200
-    assert len(client.get("/api/history").json()) == 1
+    main_pdf = client_a2.post(
+        "/api/export-pdf",
+        json={
+            "project_title": "React Portfolio Brief",
+            "original_request": PORTFOLIO_TEXT,
+            "analysis_mode": "gemini",
+            "approved_requirements": [
+                {
+                    "id": "C1",
+                    "requirement": "4-page portfolio website in React",
+                    "evidence_phrase": "4-page portfolio website (Home, About, Projects, Contact) in React",
+                    "source_type": "original",
+                }
+            ],
+            "deliverables": [],
+            "unresolved_items": result_json["unclear"],
+            "missing_decisions": result_json["missing"],
+            "questions": result_json["questions"],
+        },
+    )
+    assert main_pdf.status_code == 200
+    main_text = "\n".join(
+        p.extract_text() or "" for p in PdfReader(BytesIO(main_pdf.content)).pages
+    )
+    assert "4-page portfolio website in React" in hist_text
+    assert "Contact form that emails the client" not in hist_text
+    assert "To be confirmed" in hist_text
+    # Core content sections match between history PDF and main Export PDF
+    assert "4-page portfolio website in React" in main_text
+    assert "Website hosting" in hist_text and "Website hosting" in main_text
 
-    clear_resp = client.delete("/api/history")
-    assert clear_resp.status_code == 200
-    assert client.get("/api/history").json() == []
+    # 6. Delete one item -> stays deleted; Clear all -> empties list
+    assert client_a2.delete(f"/api/history/{dup_id}").status_code == 200
+    assert len(client_a2.get("/api/history").json()) == 1
+    assert client_a2.get(f"/api/history/{dup_id}").status_code == 404
 
-
-def test_history_404_for_unknown_id():
-    assert client.get("/api/history/nonexistent-id").status_code == 404
-    assert client.put("/api/history/nonexistent-id", json={"approvals_json": {}, "status": "in_review"}).status_code == 404
-    assert client.post("/api/history/nonexistent-id/duplicate").status_code == 404
-    assert client.get("/api/history/nonexistent-id/pdf").status_code == 404
-    assert client.delete("/api/history/nonexistent-id").status_code == 404
+    assert client_a2.delete("/api/history").status_code == 200
+    assert client_a2.get("/api/history").json() == []

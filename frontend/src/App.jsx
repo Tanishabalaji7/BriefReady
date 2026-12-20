@@ -1,16 +1,20 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Loader2 } from 'lucide-react';
 import { TopNav } from './components/TopNav';
+import { LoginScreen } from './components/LoginScreen';
+import { HistorySidebar } from './components/HistorySidebar';
 import { InputStage } from './components/InputStage';
 import { AnalysisSummaryBar } from './components/AnalysisSummaryBar';
 import { OriginalRequestPane } from './components/OriginalRequestPane';
 import { AnalysisColumns } from './components/AnalysisColumns';
 import { QuestionsPanel } from './components/QuestionsPanel';
 import { BriefEditorPanel } from './components/BriefEditorPanel';
-import { HistoryDrawer } from './components/HistoryDrawer';
 import { useTheme } from './hooks/useTheme';
 import {
   analyzeClientRequest,
+  getCurrentUser,
   getHistoryItem,
+  logoutUser,
   saveHistoryAnalysis,
   updateHistoryItem,
 } from './services/api';
@@ -27,6 +31,14 @@ function deriveHistoryStatus(confirmed, unclear, missing) {
 
 export default function App() {
   const { theme, toggleTheme } = useTheme();
+
+  // Authentication state ('loading' | 'authenticated' | 'unauthenticated' | 'guest')
+  const [authStatus, setAuthStatus] = useState('loading');
+  const [user, setUser] = useState(null);
+
+  // Collapsible left sidebar state (desktop collapse + mobile slide-in drawer)
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+  const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
 
   // Input & API state
   const [rawText, setRawText] = useState('');
@@ -52,7 +64,6 @@ export default function App() {
   const [deliverables, setDeliverables] = useState([]);
 
   // Analysis History state
-  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [activeHistoryId, setActiveHistoryId] = useState(null);
   const [pendingDuplicate, setPendingDuplicate] = useState(null);
   const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
@@ -68,12 +79,76 @@ export default function App() {
 
   const skipBriefAutoSyncRef = useRef(false);
 
+  // Check session on initial load
+  useEffect(() => {
+    let cancelled = false;
+    const checkAuth = async () => {
+      try {
+        const currentUser = await getCurrentUser();
+        if (!cancelled) {
+          if (currentUser) {
+            setUser(currentUser);
+            setAuthStatus('authenticated');
+          } else {
+            setUser(null);
+            setAuthStatus('unauthenticated');
+          }
+        }
+      } catch {
+        if (!cancelled) {
+          setUser(null);
+          setAuthStatus('unauthenticated');
+        }
+      }
+    };
+    checkAuth();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const canSaveHistory = Boolean(user) && saveHistoryEnabled;
+
   const handleToggleSaveHistory = (enabled) => {
     setSaveHistoryEnabled(enabled);
     try {
       window.localStorage.setItem(SAVE_HISTORY_KEY, String(enabled));
     } catch {
       // ignore storage errors
+    }
+  };
+
+  const handleAuthenticated = (authenticatedUser) => {
+    setUser(authenticatedUser);
+    setAuthStatus('authenticated');
+    setHistoryRefreshKey((k) => k + 1);
+  };
+
+  const handleContinueWithoutSaving = () => {
+    setUser(null);
+    setAuthStatus('guest');
+    setSaveHistoryEnabled(false);
+    setActiveHistoryId(null);
+    setPendingDuplicate(null);
+  };
+
+  const handleLogout = async () => {
+    try {
+      await logoutUser();
+    } catch {
+      // Clear local UI state regardless
+    }
+    setUser(null);
+    setAuthStatus('unauthenticated');
+    setIsMobileSidebarOpen(false);
+    handleReset();
+  };
+
+  const handleToggleSidebar = () => {
+    if (typeof window !== 'undefined' && window.innerWidth <= 960) {
+      setIsMobileSidebarOpen((prev) => !prev);
+    } else {
+      setIsSidebarCollapsed((prev) => !prev);
     }
   };
 
@@ -87,7 +162,7 @@ export default function App() {
     nextNotes = summaryNotes,
     nextDeliverables = deliverables
   ) => {
-    if (!saveHistoryEnabled || !historyId) return;
+    if (!canSaveHistory || !historyId) return;
     try {
       await updateHistoryItem(historyId, {
         approvals_json: {
@@ -109,7 +184,7 @@ export default function App() {
 
   // Debounced auto-save when the user edits brief fields (title, notes, deliverables)
   useEffect(() => {
-    if (!saveHistoryEnabled || !activeHistoryId || !analysis) return;
+    if (!canSaveHistory || !activeHistoryId || !analysis) return;
     if (skipBriefAutoSyncRef.current) {
       skipBriefAutoSyncRef.current = false;
       return;
@@ -191,7 +266,7 @@ export default function App() {
         deliverables: [],
       };
 
-      if (saveHistoryEnabled) {
+      if (canSaveHistory) {
         try {
           if (pendingDuplicate?.id) {
             await updateHistoryItem(pendingDuplicate.id, {
@@ -228,6 +303,7 @@ export default function App() {
 
   const handleReset = () => {
     setAnalysis(null);
+    setRawText('');
     setConfirmedItems([]);
     setUnclearItems([]);
     setMissingItems([]);
@@ -247,7 +323,7 @@ export default function App() {
   const handleOpenHistoryItem = async (historyId) => {
     try {
       const record = await getHistoryItem(historyId);
-      setIsHistoryOpen(false);
+      setIsMobileSidebarOpen(false);
 
       // Freshly duplicated record with no results yet -> load into input box and prompt user
       if (!record.result_json) {
@@ -313,12 +389,12 @@ export default function App() {
       setPendingDuplicate(null);
     } catch (err) {
       setApiError(err?.message || 'Unable to load the selected history item.');
-      setIsHistoryOpen(false);
+      setIsMobileSidebarOpen(false);
     }
   };
 
   const handleDuplicatedItem = (createdCopy) => {
-    setIsHistoryOpen(false);
+    setIsMobileSidebarOpen(false);
     setAnalysis(null);
     setRawText(createdCopy.original_text || '');
     setConfirmedItems([]);
@@ -469,103 +545,128 @@ export default function App() {
       <TopNav
         theme={theme}
         onToggleTheme={toggleTheme}
-        hasAnalysis={Boolean(analysis)}
+        hasAnalysis={Boolean(analysis) && authStatus !== 'unauthenticated'}
         analysisMode={analysis?.analysisMode}
         onReset={handleReset}
-        onOpenHistory={() => setIsHistoryOpen(true)}
+        user={user}
+        isGuest={authStatus === 'guest'}
+        onToggleSidebar={handleToggleSidebar}
+        onShowLogin={() => setAuthStatus('unauthenticated')}
       />
 
-      <HistoryDrawer
-        isOpen={isHistoryOpen}
-        onClose={() => setIsHistoryOpen(false)}
-        activeHistoryId={activeHistoryId}
-        saveHistoryEnabled={saveHistoryEnabled}
-        onToggleSaveHistory={handleToggleSaveHistory}
-        refreshKey={historyRefreshKey}
-        onSelectHistoryItem={handleOpenHistoryItem}
-        onDuplicatedItem={handleDuplicatedItem}
-        onDeletedHistoryId={handleDeletedHistoryId}
-        onClearedAllHistory={handleClearedAllHistory}
-      />
-
-      <main className="main-content">
-        {!analysis ? (
-          <InputStage
-            rawText={rawText}
-            onChangeText={handleChangeText}
-            onAnalyze={handleAnalyze}
-            isLoading={isLoading}
-            validationError={validationError}
-            apiError={apiError}
-            onRetry={handleAnalyze}
-            duplicatePrompt={pendingDuplicate}
-            onDismissDuplicatePrompt={() => setPendingDuplicate(null)}
+      {authStatus === 'loading' ? (
+        <main className="main-content auth-loading-state">
+          <Loader2 size={24} className="spin" aria-hidden="true" />
+          <p>Checking session...</p>
+        </main>
+      ) : authStatus === 'unauthenticated' ? (
+        <main className="main-content">
+          <LoginScreen
+            onAuthenticated={handleAuthenticated}
+            onContinueWithoutSaving={handleContinueWithoutSaving}
           />
-        ) : (
-          <>
-            <AnalysisSummaryBar
-              analysisMode={analysis.analysisMode}
-              fallbackReason={analysis.fallbackReason}
-              confirmedCount={confirmedItems.length}
-              approvedCount={approvedCount}
-              unclearCount={unclearItems.length}
-              contradictionCount={contradictionCount}
-              missingCount={missingItems.length}
-              droppedCount={analysis.droppedCount}
-              questionsCount={questions.length}
+        </main>
+      ) : (
+        <div className="workspace-with-sidebar">
+          {user && (
+            <HistorySidebar
+              user={user}
+              isDesktopCollapsed={isSidebarCollapsed}
+              isMobileOpen={isMobileSidebarOpen}
+              onCloseMobile={() => setIsMobileSidebarOpen(false)}
+              onNewAnalysis={handleReset}
+              onLogout={handleLogout}
+              activeHistoryId={activeHistoryId}
+              saveHistoryEnabled={saveHistoryEnabled}
+              onToggleSaveHistory={handleToggleSaveHistory}
+              refreshKey={historyRefreshKey}
+              onSelectHistoryItem={handleOpenHistoryItem}
+              onDuplicatedItem={handleDuplicatedItem}
+              onDeletedHistoryId={handleDeletedHistoryId}
+              onClearedAllHistory={handleClearedAllHistory}
             />
+          )}
 
-            <div className="split-workspace">
-              <OriginalRequestPane
-                originalText={analysis.originalText}
-                confirmedItems={confirmedItems}
-                unclearItems={unclearItems}
-                selectedItemId={selectedItemId}
-                selectionSource={selectionSource}
-                onSelectHighlight={handleSelectHighlight}
+          <main className="main-content">
+            {!analysis ? (
+              <InputStage
+                rawText={rawText}
+                onChangeText={handleChangeText}
+                onAnalyze={handleAnalyze}
+                isLoading={isLoading}
+                validationError={validationError}
+                apiError={apiError}
+                onRetry={handleAnalyze}
+                duplicatePrompt={pendingDuplicate}
+                onDismissDuplicatePrompt={() => setPendingDuplicate(null)}
               />
+            ) : (
+              <>
+                <AnalysisSummaryBar
+                  analysisMode={analysis.analysisMode}
+                  fallbackReason={analysis.fallbackReason}
+                  confirmedCount={confirmedItems.length}
+                  approvedCount={approvedCount}
+                  unclearCount={unclearItems.length}
+                  contradictionCount={contradictionCount}
+                  missingCount={missingItems.length}
+                  droppedCount={analysis.droppedCount}
+                  questionsCount={questions.length}
+                />
 
-              <AnalysisColumns
-                activeTab={activeTab}
-                onChangeTab={setActiveTab}
-                confirmedItems={confirmedItems}
-                unclearItems={unclearItems}
-                missingItems={missingItems}
-                questions={questions}
-                selectedItemId={selectedItemId}
-                selectionSource={selectionSource}
-                onSelectCard={handleSelectCard}
-                onToggleApproveConfirmed={handleToggleApproveConfirmed}
-                onApproveUnclearWithAnswer={handleApproveUnclearWithAnswer}
-                onApproveMissingWithAnswer={handleApproveMissingWithAnswer}
-              />
-            </div>
+                <div className="split-workspace">
+                  <OriginalRequestPane
+                    originalText={analysis.originalText}
+                    confirmedItems={confirmedItems}
+                    unclearItems={unclearItems}
+                    selectedItemId={selectedItemId}
+                    selectionSource={selectionSource}
+                    onSelectHighlight={handleSelectHighlight}
+                  />
 
-            <QuestionsPanel
-              questions={questions}
-              unclearItems={unclearItems}
-              missingItems={missingItems}
-              onSelectRelatedItem={handleSelectHighlight}
-            />
+                  <AnalysisColumns
+                    activeTab={activeTab}
+                    onChangeTab={setActiveTab}
+                    confirmedItems={confirmedItems}
+                    unclearItems={unclearItems}
+                    missingItems={missingItems}
+                    questions={questions}
+                    selectedItemId={selectedItemId}
+                    selectionSource={selectionSource}
+                    onSelectCard={handleSelectCard}
+                    onToggleApproveConfirmed={handleToggleApproveConfirmed}
+                    onApproveUnclearWithAnswer={handleApproveUnclearWithAnswer}
+                    onApproveMissingWithAnswer={handleApproveMissingWithAnswer}
+                  />
+                </div>
 
-            <BriefEditorPanel
-              originalText={analysis.originalText}
-              analysisMode={analysis.analysisMode}
-              confirmedItems={confirmedItems}
-              unclearItems={unclearItems}
-              missingItems={missingItems}
-              questions={questions}
-              projectTitle={projectTitle}
-              onChangeProjectTitle={setProjectTitle}
-              summaryNotes={summaryNotes}
-              onChangeSummaryNotes={setSummaryNotes}
-              deliverables={deliverables}
-              onChangeDeliverables={setDeliverables}
-              onEditApprovedRequirement={handleEditApprovedRequirement}
-            />
-          </>
-        )}
-      </main>
+                <QuestionsPanel
+                  questions={questions}
+                  unclearItems={unclearItems}
+                  missingItems={missingItems}
+                  onSelectRelatedItem={handleSelectHighlight}
+                />
+
+                <BriefEditorPanel
+                  originalText={analysis.originalText}
+                  analysisMode={analysis.analysisMode}
+                  confirmedItems={confirmedItems}
+                  unclearItems={unclearItems}
+                  missingItems={missingItems}
+                  questions={questions}
+                  projectTitle={projectTitle}
+                  onChangeProjectTitle={setProjectTitle}
+                  summaryNotes={summaryNotes}
+                  onChangeSummaryNotes={setSummaryNotes}
+                  deliverables={deliverables}
+                  onChangeDeliverables={setDeliverables}
+                  onEditApprovedRequirement={handleEditApprovedRequirement}
+                />
+              </>
+            )}
+          </main>
+        </div>
+      )}
     </div>
   );
 }

@@ -1,6 +1,6 @@
 /**
  * Frontend API client communicating with the FastAPI backend.
- * API base URL is configurable via VITE_API_BASE_URL for production deployment.
+ * All fetch requests use credentials: 'include' for signed HttpOnly session cookies.
  */
 
 const rawBaseUrl = (import.meta.env.VITE_API_BASE_URL || '').trim();
@@ -25,11 +25,96 @@ async function parseErrorMessage(response, fallbackMessage) {
   return fallbackMessage;
 }
 
+// --- Authentication API ---
+
+export async function getCurrentUser() {
+  const response = await fetch(buildUrl('/api/auth/me'), {
+    method: 'GET',
+    credentials: 'include',
+    headers: { Accept: 'application/json' },
+  });
+  if (response.status === 401) {
+    return null;
+  }
+  if (!response.ok) {
+    const msg = await parseErrorMessage(response, 'Failed to check session status.');
+    throw new Error(msg);
+  }
+  return response.json();
+}
+
+export async function requestLoginCode(email) {
+  let response;
+  try {
+    response = await fetch(buildUrl('/api/auth/request-code'), {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ email }),
+    });
+  } catch {
+    throw new Error('Unable to reach the server. Please check your connection and try again.');
+  }
+
+  if (!response.ok) {
+    const msg = await parseErrorMessage(
+      response,
+      response.status === 429
+        ? 'Too many code requests. Please wait 10 minutes before trying again.'
+        : 'Unable to send login code.'
+    );
+    throw new Error(msg);
+  }
+  return response.json();
+}
+
+export async function verifyLoginCode(email, code) {
+  let response;
+  try {
+    response = await fetch(buildUrl('/api/auth/verify'), {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ email, code }),
+    });
+  } catch {
+    throw new Error('Unable to reach the server. Please check your connection and try again.');
+  }
+
+  if (!response.ok) {
+    const msg = await parseErrorMessage(response, 'Invalid or expired login code.');
+    throw new Error(msg);
+  }
+  return response.json();
+}
+
+export async function logoutUser() {
+  const response = await fetch(buildUrl('/api/auth/logout'), {
+    method: 'POST',
+    credentials: 'include',
+    headers: { Accept: 'application/json' },
+  });
+  if (!response.ok) {
+    const msg = await parseErrorMessage(response, 'Failed to log out.');
+    throw new Error(msg);
+  }
+  return response.json();
+}
+
+// --- Analysis & PDF API ---
+
 export async function analyzeClientRequest(text) {
   let response;
   try {
     response = await fetch(buildUrl('/api/analyze'), {
       method: 'POST',
+      credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
@@ -58,6 +143,7 @@ export async function exportBriefPdf(payload) {
   try {
     response = await fetch(buildUrl('/api/export-pdf'), {
       method: 'POST',
+      credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/pdf',
@@ -86,11 +172,12 @@ export async function exportBriefPdf(payload) {
   return { blob, filename };
 }
 
-// --- Analysis History API ---
+// --- Per-User Analysis History API ---
 
 export async function saveHistoryAnalysis(payload) {
   const response = await fetch(buildUrl('/api/history'), {
     method: 'POST',
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json',
@@ -109,6 +196,7 @@ export async function listHistory(query = '') {
   const suffix = trimmed ? `?q=${encodeURIComponent(trimmed)}` : '';
   const response = await fetch(buildUrl(`/api/history${suffix}`), {
     method: 'GET',
+    credentials: 'include',
     headers: { Accept: 'application/json' },
   });
   if (!response.ok) {
@@ -121,6 +209,7 @@ export async function listHistory(query = '') {
 export async function getHistoryItem(id) {
   const response = await fetch(buildUrl(`/api/history/${encodeURIComponent(id)}`), {
     method: 'GET',
+    credentials: 'include',
     headers: { Accept: 'application/json' },
   });
   if (!response.ok) {
@@ -133,6 +222,7 @@ export async function getHistoryItem(id) {
 export async function updateHistoryItem(id, payload) {
   const response = await fetch(buildUrl(`/api/history/${encodeURIComponent(id)}`), {
     method: 'PUT',
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json',
@@ -149,6 +239,7 @@ export async function updateHistoryItem(id, payload) {
 export async function duplicateHistoryItem(id) {
   const response = await fetch(buildUrl(`/api/history/${encodeURIComponent(id)}/duplicate`), {
     method: 'POST',
+    credentials: 'include',
     headers: { Accept: 'application/json' },
   });
   if (!response.ok) {
@@ -161,6 +252,7 @@ export async function duplicateHistoryItem(id) {
 export async function exportHistoryPdf(id) {
   const response = await fetch(buildUrl(`/api/history/${encodeURIComponent(id)}/pdf`), {
     method: 'GET',
+    credentials: 'include',
     headers: { Accept: 'application/pdf' },
   });
   if (!response.ok) {
@@ -177,6 +269,7 @@ export async function exportHistoryPdf(id) {
 export async function deleteHistoryItem(id) {
   const response = await fetch(buildUrl(`/api/history/${encodeURIComponent(id)}`), {
     method: 'DELETE',
+    credentials: 'include',
     headers: { Accept: 'application/json' },
   });
   if (!response.ok) {
@@ -189,6 +282,7 @@ export async function deleteHistoryItem(id) {
 export async function clearAllHistory() {
   const response = await fetch(buildUrl('/api/history'), {
     method: 'DELETE',
+    credentials: 'include',
     headers: { Accept: 'application/json' },
   });
   if (!response.ok) {

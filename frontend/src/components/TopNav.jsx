@@ -1,5 +1,5 @@
 import React from 'react';
-import { History, Moon, RotateCcw, Sun } from 'lucide-react';
+import { LogIn, Moon, PanelLeft, RotateCcw, Sun } from 'lucide-react';
 
 export function TopNav({
   theme,
@@ -7,12 +7,26 @@ export function TopNav({
   hasAnalysis,
   analysisMode,
   onReset,
-  onOpenHistory,
+  user,
+  isGuest,
+  onToggleSidebar,
+  onShowLogin,
 }) {
   return (
     <header className="top-nav">
       <div className="top-nav-inner">
         <div className="brand-group">
+          {user && (
+            <button
+              type="button"
+              className="nav-btn sidebar-toggle-btn"
+              onClick={onToggleSidebar}
+              aria-label="Toggle history sidebar"
+              data-testid="sidebar-toggle-btn"
+            >
+              <PanelLeft size={16} aria-hidden="true" />
+            </button>
+          )}
           <div className="brand-mark" aria-hidden="true">
             BR
           </div>
@@ -34,15 +48,17 @@ export function TopNav({
             </span>
           )}
 
-          <button
-            type="button"
-            className="nav-btn"
-            onClick={onOpenHistory}
-            data-testid="history-toggle-btn"
-          >
-            <History size={15} aria-hidden="true" />
-            History
-          </button>
+          {isGuest && (
+            <button
+              type="button"
+              className="nav-btn"
+              onClick={onShowLogin}
+              data-testid="nav-signin-btn"
+            >
+              <LogIn size={15} aria-hidden="true" />
+              Sign in
+            </button>
+          )}
 
           {hasAnalysis && (
             <button
@@ -80,4 +96,3 @@ export function TopNav({
     </header>
   );
 }
-

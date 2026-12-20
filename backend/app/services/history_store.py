@@ -1,5 +1,7 @@
-"""SQLite persistence service for BriefReady Analysis History (briefready.db).
+"""SQLite persistence service for per-user BriefReady Analysis History (briefready.db).
 
+Includes non-breaking migration adding user_id (FK to users) to existing analyses
+tables. Legacy rows with user_id IS NULL are never shown to any authenticated user.
 All SQL queries use parameterized placeholders exclusively.
 """
 
@@ -55,16 +57,28 @@ def _connect() -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db_path), timeout=10.0)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
 
 def init_history_db() -> None:
-    """Create the analyses table if it does not yet exist."""
+    """Create analyses table if missing and run non-breaking user_id migration."""
     with _connect() as conn:
+        # Ensure users table exists for FK reference even if init_history_db runs first
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS users (
+                id TEXT PRIMARY KEY,
+                email TEXT NOT NULL UNIQUE,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS analyses (
                 id TEXT PRIMARY KEY,
+                user_id TEXT REFERENCES users(id),
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 title TEXT NOT NULL,
@@ -74,6 +88,18 @@ def init_history_db() -> None:
                 status TEXT NOT NULL CHECK(status IN ('in_review', 'approved'))
             )
             """
+        )
+
+        # Non-breaking migration for existing databases created before user_id existed
+        cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(analyses)").fetchall()
+        }
+        if "user_id" not in cols:
+            conn.execute("ALTER TABLE analyses ADD COLUMN user_id TEXT REFERENCES users(id)")
+
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_analyses_user_created ON analyses (user_id, created_at)"
         )
         conn.commit()
 
@@ -195,7 +221,7 @@ def _match_query(
     return (False, None)
 
 
-def create_analysis(payload: HistoryCreateRequest) -> HistoryCreateResponse:
+def create_analysis(payload: HistoryCreateRequest, *, user_id: str) -> HistoryCreateResponse:
     init_history_db()
     record_id = str(uuid.uuid4())
     now = _utc_now_iso()
@@ -206,11 +232,12 @@ def create_analysis(payload: HistoryCreateRequest) -> HistoryCreateResponse:
     with _connect() as conn:
         conn.execute(
             """
-            INSERT INTO analyses (id, created_at, updated_at, title, original_text, result_json, approvals_json, status)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO analyses (id, user_id, created_at, updated_at, title, original_text, result_json, approvals_json, status)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 record_id,
+                user_id,
                 now,
                 now,
                 title,
@@ -231,15 +258,18 @@ def create_analysis(payload: HistoryCreateRequest) -> HistoryCreateResponse:
     )
 
 
-def list_analyses(q: Optional[str] = None) -> list[HistorySummary]:
+def list_analyses(*, user_id: str, q: Optional[str] = None) -> list[HistorySummary]:
+    """List only the authenticated user's analyses (rows with user_id IS NULL are excluded)."""
     init_history_db()
     with _connect() as conn:
         rows = conn.execute(
             """
             SELECT id, created_at, updated_at, title, original_text, result_json, approvals_json, status
             FROM analyses
+            WHERE user_id = ?
             ORDER BY created_at DESC, rowid DESC
-            """
+            """,
+            (user_id,),
         ).fetchall()
 
     summaries: list[HistorySummary] = []
@@ -284,16 +314,16 @@ def list_analyses(q: Optional[str] = None) -> list[HistorySummary]:
     return summaries
 
 
-def get_analysis(record_id: str) -> Optional[HistoryRecord]:
+def get_analysis(record_id: str, *, user_id: str) -> Optional[HistoryRecord]:
     init_history_db()
     with _connect() as conn:
         row = conn.execute(
             """
             SELECT id, created_at, updated_at, title, original_text, result_json, approvals_json, status
             FROM analyses
-            WHERE id = ?
+            WHERE id = ? AND user_id = ?
             """,
-            (record_id,),
+            (record_id, user_id),
         ).fetchone()
 
     if row is None:
@@ -311,9 +341,14 @@ def get_analysis(record_id: str) -> Optional[HistoryRecord]:
     )
 
 
-def update_analysis(record_id: str, payload: HistoryUpdateRequest) -> Optional[HistoryRecord]:
+def update_analysis(
+    record_id: str,
+    payload: HistoryUpdateRequest,
+    *,
+    user_id: str,
+) -> Optional[HistoryRecord]:
     init_history_db()
-    existing = get_analysis(record_id)
+    existing = get_analysis(record_id, user_id=user_id)
     if existing is None:
         return None
 
@@ -324,42 +359,46 @@ def update_analysis(record_id: str, payload: HistoryUpdateRequest) -> Optional[H
         if payload.result_json is not None
         else (json.dumps(existing.result_json) if existing.result_json is not None else None)
     )
-    next_title = payload.title.strip()[:120] if payload.title and payload.title.strip() else existing.title
+    next_title = (
+        payload.title.strip()[:120]
+        if payload.title and payload.title.strip()
+        else existing.title
+    )
 
     with _connect() as conn:
         conn.execute(
             """
             UPDATE analyses
             SET approvals_json = ?, status = ?, updated_at = ?, result_json = ?, title = ?
-            WHERE id = ?
+            WHERE id = ? AND user_id = ?
             """,
-            (approvals_str, payload.status, now, next_result, next_title, record_id),
+            (approvals_str, payload.status, now, next_result, next_title, record_id, user_id),
         )
         conn.commit()
 
-    return get_analysis(record_id)
+    return get_analysis(record_id, user_id=user_id)
 
 
-def duplicate_analysis(record_id: str) -> Optional[HistoryDuplicateResponse]:
-    """Create a new record with the same original_text only (no results, no approvals)."""
+def duplicate_analysis(record_id: str, *, user_id: str) -> Optional[HistoryDuplicateResponse]:
+    """Create a new record for user_id with the same original_text only (no results, no approvals)."""
     init_history_db()
-    existing = get_analysis(record_id)
+    existing = get_analysis(record_id, user_id=user_id)
     if existing is None:
         return None
 
     new_id = str(uuid.uuid4())
     now = _utc_now_iso()
-    base_title = existing.title
-    new_title = f"Copy of {base_title}"[:120]
+    new_title = f"Copy of {existing.title}"[:120]
 
     with _connect() as conn:
         conn.execute(
             """
-            INSERT INTO analyses (id, created_at, updated_at, title, original_text, result_json, approvals_json, status)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO analyses (id, user_id, created_at, updated_at, title, original_text, result_json, approvals_json, status)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 new_id,
+                user_id,
                 now,
                 now,
                 new_title,
@@ -381,18 +420,21 @@ def duplicate_analysis(record_id: str) -> Optional[HistoryDuplicateResponse]:
     )
 
 
-def delete_analysis(record_id: str) -> bool:
+def delete_analysis(record_id: str, *, user_id: str) -> bool:
     init_history_db()
     with _connect() as conn:
-        cur = conn.execute("DELETE FROM analyses WHERE id = ?", (record_id,))
+        cur = conn.execute(
+            "DELETE FROM analyses WHERE id = ? AND user_id = ?",
+            (record_id, user_id),
+        )
         conn.commit()
         return cur.rowcount > 0
 
 
-def clear_all_analyses() -> int:
+def clear_all_analyses(*, user_id: str) -> int:
     init_history_db()
     with _connect() as conn:
-        cur = conn.execute("DELETE FROM analyses")
+        cur = conn.execute("DELETE FROM analyses WHERE user_id = ?", (user_id,))
         conn.commit()
         return cur.rowcount
 
