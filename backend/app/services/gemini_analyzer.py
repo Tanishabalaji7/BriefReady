@@ -34,12 +34,22 @@ STRICT RULES:
    - "Missing Metric": Requirements lacking measurable targets, deadlines, budgets, or bounds (e.g., ASAP, soon, fast, high performance, affordable).
    - "Hidden Scope Multiplier": Small-sounding requests that imply major unstated work (e.g., simple login, simple login system, user accounts, admin panel, payments, chat, booking). Treat these as scope risks to clarify, NOT confirmed features.
    - "Contradiction": Two or more statements in the request that conflict with each other (e.g., conflicting launch dates, budgets, platforms, or feature toggles). Create unclear items highlighting the conflicting phrases so the user sees the conflict clearly.
-6. For "missing", identify only relevant project decisions that are NOT provided in the request (e.g., required pages, ordering/payment needs, login capabilities, budget, target audience, content ownership). NEVER attach evidence phrases to "missing" items.
+6. For "missing", identify only relevant project decisions that are NOT provided in the request (such as budget, required website pages, specific feature needs like class schedules or online booking, content/copy ownership, etc.). NEVER attach evidence phrases to "missing" items.
+   - ONE DECISION PER MISSING ITEM: Never combine several decisions in one Missing item. If an item contains 'or', 'and' or a comma list of decisions, split it.
+   - Example: Do NOT write "Class schedules, booking systems, or payment processing needs". Split into separate items such as "Class schedule display", "Online class booking", and "Online payment processing".
+   - Always include a dedicated Missing item for "Project budget" when budget is not specified in the request, and include "Content ownership" (who provides copy and photos) when content is not specified.
+   - Keep a maximum of 6 Missing items. Drop the least relevant ones rather than combining them.
 7. Generate practical, concise, client-ready clarification "questions".
-   - Prioritize "Contradiction" questions FIRST with priority = 1.
-   - Use priority 2 for Hidden Scope Multipliers, 3 for Missing Metrics, 4 for Missing Decisions, and 5 for Subjective Adjectives.
-   - Link each question via "related_item_id" to the corresponding item ID (e.g., "U1", "M1") when applicable.
-   - Set "category" to the matching ambiguity tag (e.g., "Contradiction", "Hidden Scope Multiplier", "Missing Metric", "Subjective Adjective") or "Missing Decision".
+   - EVERY Unclear (U#) item and EVERY Missing (M#) item MUST have at least one linked question with "related_item_id" set to its exact item ID (e.g., "U1", "M1").
+   - Always include a budget question when budget is missing.
+   - Number priorities sequentially starting at 1 with NO GAPS (1, 2, 3, ...), where 1 is the most urgent.
+   - Order questions strictly from most urgent to least urgent:
+     1) Contradictions first
+     2) Missing Metric / deadline second
+     3) Hidden Scope Multiplier third
+     4) Missing decisions that change scope or cost (budget, pages, features, content) fourth
+     5) Subjective Adjectives fifth
+   - Set "category" to the matching ambiguity tag ("Contradiction", "Missing Metric", "Hidden Scope Multiplier", "Subjective Adjective") or "Missing Decision".
 8. Use sequential IDs: C1, C2... for confirmed; U1, U2... for unclear; M1, M2... for missing; Q1, Q2... for questions.
 9. Do NOT include approval flags or character offsets — the server computes offsets and enforces approval state.
 

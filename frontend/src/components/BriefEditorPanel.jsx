@@ -168,6 +168,7 @@ export function BriefEditorPanel({
         questions: questions.map((q) => ({
           id: q.id,
           question: q.question,
+          related_item_id: q.related_item_id || null,
           priority: q.priority,
           category: q.category,
           reason: q.reason,

@@ -400,78 +400,99 @@ def _extract_confirmed_items(text: str, unclear_spans: list[tuple[int, int]]) ->
 
 
 def _extract_missing_decisions(text: str) -> list[tuple[str, str, str]]:
-    """Return relevant missing decisions as (decision, why_it_matters, question)."""
+    """Return single-decision relevant missing items as (decision, why_it_matters, question)."""
     lower = text.lower()
     missing: list[tuple[str, str, str]] = []
 
-    # 1. Website/App pages / sitemap
-    if any(k in lower for k in ("website", "site", "web app", "portal", "landing page")):
-        if not re.search(r"\b(?:pages?\s*:|home\s+page|about\s+page|contact\s+page|sitemap)\b", lower):
-            missing.append(
-                (
-                    "Required pages and site structure",
-                    "The exact list of pages (e.g., Home, Products/Menu, About, Contact) directly determines design and development scope.",
-                    "Which specific pages or sections should be included in the initial launch?",
-                )
-            )
-
-    # 2. Product ordering & online payments (if products/bakery/store/shop mentioned)
-    if any(k in lower for k in ("product", "bakery", "store", "shop", "catalog", "menu", "items")):
-        if not re.search(r"\b(?:order(?:ing)?|cart|checkout|buy\s+online|e-?commerce)\b", lower):
-            missing.append(
-                (
-                    "Whether customers need online product ordering",
-                    "A catalog/showcase site is significantly smaller in scope than a full online ordering workflow.",
-                    "Should visitors only browse products, or do they also need to place orders online?",
-                )
-            )
-        if not re.search(r"\b(?:payment|pay\s+online|stripe|paypal|credit\s+card|checkout)\b", lower):
-            missing.append(
-                (
-                    "Whether online payments are required",
-                    "Adding payment processing requires gateway setup, security handling, taxes, and receipt workflows.",
-                    "Will the website need online payment processing, or will purchases happen offline/in-store?",
-                )
-            )
-
-    # 3. Login capabilities (if login/account mentioned without detail)
-    if re.search(r"\b(?:login|sign\s*in|account|auth)\b", lower):
-        if not re.search(r"\b(?:password\s+reset|oauth|google\s+login|role|admin\s+only|registration)\b", lower):
-            missing.append(
-                (
-                    "Expected login and account functionality",
-                    "Clarifying who logs in and what authenticated users can do prevents unexpected backend and security scope.",
-                    "Who needs to log in (customers, staff, or admin only), and what should they be able to do once signed in?",
-                )
-            )
-
-    # 4. Budget range
+    # 1. Budget range (always prioritized when absent)
     if not _BUDGET_RE.search(text) and not re.search(r"\bbudget\s+(?:is|of)\b", lower):
         missing.append(
             (
-                "Target budget range",
+                "Project budget range",
                 "Knowing the budget range helps prioritize essential features versus future-phase enhancements.",
                 "What budget range are you planning for this project?",
             )
         )
 
-    # 5. Content & brand assets ownership
-    if not re.search(r"\b(?:logo|brand\s+guide|copywriting|photos?\s+provided|content\s+ready)\b", lower):
+    # 2. Required website pages
+    if any(k in lower for k in ("website", "site", "web app", "portal", "landing page")):
+        if not re.search(r"\b(?:pages?\s*:|home\s+page|about\s+page|contact\s+page|sitemap)\b", lower):
+            missing.append(
+                (
+                    "Required website pages",
+                    "The exact list of pages directly determines design and development scope.",
+                    "Which specific pages or sections should be included in the initial launch?",
+                )
+            )
+
+    # 3. Studio / class schedule & booking (if yoga/fitness/studio/classes mentioned)
+    if any(k in lower for k in ("yoga", "studio", "fitness", "gym", "pilates", "class", "classes")):
+        if not re.search(r"\b(?:schedule|timetable|calendar)\b", lower):
+            missing.append(
+                (
+                    "Class schedule display",
+                    "Displaying a static timetable versus a live synced schedule significantly changes implementation effort.",
+                    "Should the website display a class schedule, and how often will it need updates?",
+                )
+            )
+        if not re.search(r"\b(?:booking|book\s+online|reservations?)\b", lower):
+            missing.append(
+                (
+                    "Online class booking",
+                    "Adding class booking introduces third-party integration or custom scheduling complexity.",
+                    "Do visitors need to book classes online through the website?",
+                )
+            )
+
+    # 4. Product ordering & online payments (if products/bakery/store/shop mentioned)
+    if any(k in lower for k in ("product", "bakery", "store", "shop", "catalog", "menu", "items")):
+        if not re.search(r"\b(?:order(?:ing)?|cart|checkout|buy\s+online|e-?commerce)\b", lower):
+            missing.append(
+                (
+                    "Online product ordering",
+                    "A catalog showcase site is significantly smaller in scope than a full online ordering workflow.",
+                    "Should visitors only browse products, or do they also need to place orders online?",
+                )
+            )
+
+    if any(k in lower for k in ("product", "bakery", "store", "shop", "yoga", "studio", "booking")):
+        if not re.search(r"\b(?:payment|pay\s+online|stripe|paypal|credit\s+card|checkout)\b", lower):
+            missing.append(
+                (
+                    "Online payment processing",
+                    "Adding payment processing requires gateway setup, security handling, taxes, and receipt workflows.",
+                    "Will the website need online payment processing, or will purchases happen offline?",
+                )
+            )
+
+    # 5. Login capabilities (if login/account mentioned without detail)
+    if re.search(r"\b(?:login|sign\s*in|account|auth)\b", lower):
+        if not re.search(r"\b(?:password\s+reset|oauth|google\s+login|role|admin\s+only|registration)\b", lower):
+            missing.append(
+                (
+                    "Expected login capabilities",
+                    "Clarifying who logs in and what authenticated users can do prevents unexpected backend scope.",
+                    "Who needs to log in (customers, staff, or admin only), and what should they be able to do once signed in?",
+                )
+            )
+
+    # 6. Content ownership
+    if not re.search(r"\b(?:copywriting|photos?\s+provided|content\s+ready)\b", lower):
         missing.append(
             (
-                "Brand assets and content ownership",
-                "Unclear ownership of logos, photography, and copy often delays project timelines.",
-                "Will you provide the logo, brand guidelines, text copy, and product photos, or should content creation be scoped?",
+                "Content ownership",
+                "Unclear ownership of text copy and photography often delays project timelines.",
+                "Will you provide the website text copy and photos, or should content creation be included?",
             )
         )
 
-    # 6. Hosting / domain / maintenance (if not mentioned)
+    # 7. Hosting preference
     if not re.search(r"\b(?:hosting|domain|vercel|netlify|aws|shopify|wordpress|squarespace)\b", lower):
         missing.append(
             (
-                "Hosting, domain, and deployment preferences",
-                "Platform and hosting constraints affect architecture choices and recurring operational costs.",
-                "Do you already have a domain and hosting provider, or do you need recommendations and setup?",
+                "Hosting preference",
+                "Hosting constraints affect architecture choices and recurring operational costs.",
+                "Do you already have a hosting provider and domain, or do you need setup recommendations?",
             )
         )
 

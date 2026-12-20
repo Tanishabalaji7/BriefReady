@@ -64,7 +64,7 @@ class RawQuestionItem(BaseModel):
     id: Optional[str] = None
     question: str = Field(..., min_length=1)
     related_item_id: Optional[str] = None
-    priority: int = Field(default=3, ge=1, le=5)
+    priority: int = Field(default=3, ge=1)
     reason: str = Field(..., min_length=1)
     category: str = Field(default="Clarification", min_length=1)
 
@@ -117,7 +117,7 @@ class ClarificationQuestion(BaseModel):
     id: str = Field(..., min_length=1)
     question: str = Field(..., min_length=1)
     related_item_id: Optional[str] = None
-    priority: int = Field(..., ge=1, le=5)
+    priority: int = Field(..., ge=1)
     reason: str = Field(..., min_length=1)
     category: str = Field(..., min_length=1)
 

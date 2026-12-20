@@ -47,7 +47,8 @@ class ExportQuestionItem(BaseModel):
 
     id: str = Field(..., min_length=1)
     question: str = Field(..., min_length=1)
-    priority: int = Field(default=3, ge=1, le=5)
+    related_item_id: Optional[str] = None
+    priority: int = Field(default=1, ge=1)
     category: str = Field(default="Clarification")
     reason: Optional[str] = None
 

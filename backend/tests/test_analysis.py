@@ -10,7 +10,14 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import app
-from app.schemas.analysis import AnalyzeResponse, RawAnalysisOutput, RawConfirmedItem, RawUnclearItem, RawQuestionItem
+from app.schemas.analysis import (
+    AnalyzeResponse,
+    RawAnalysisOutput,
+    RawConfirmedItem,
+    RawMissingItem,
+    RawQuestionItem,
+    RawUnclearItem,
+)
 from app.services.analysis_pipeline import run_analysis_pipeline, verify_and_normalize_analysis
 
 client = TestClient(app)
@@ -150,10 +157,17 @@ def test_valid_gemini_response_parsing_and_offset_computation():
     )
     assert len(result.unclear) == 2
     assert SAMPLE_BAKERY_TEXT[result.unclear[0].start : result.unclear[0].end] == "modern"
-    # Contradiction question must be sorted first with priority 1, hallucinated Q3 dropped
-    assert len(result.questions) == 2
+    # Contradiction question must be sorted first with priority 1, hallucinated Q3 dropped,
+    # and every remaining U# and M# guaranteed a linked question with dense P1..PN priorities
+    assert len(result.questions) >= 2
     assert result.questions[0].category == "Contradiction"
     assert result.questions[0].priority == 1
+    assert [q.priority for q in result.questions] == list(range(1, len(result.questions) + 1))
+    linked_ids = {q.related_item_id for q in result.questions}
+    for u in result.unclear:
+        assert u.id in linked_ids
+    for m in result.missing:
+        assert m.id in linked_ids
 
 
 def test_missing_api_key_triggers_fallback_with_valid_shape():
@@ -304,10 +318,86 @@ def test_dropped_evidence_counting():
         ],
     )
     res = verify_and_normalize_analysis(
-        "I want a bakery website.", raw, analysis_mode="gemini"
+        "I want a bakery website with a $2,000 budget.", raw, analysis_mode="gemini"
     )
     assert res.dropped_count == 2
     assert len(res.confirmed) == 1
     assert len(res.unclear) == 0
     assert len(res.questions) == 0
+
+
+def test_combined_missing_items_split_capped_at_six_and_all_open_items_get_dense_priorities():
+    raw = RawAnalysisOutput(
+        confirmed=[
+            RawConfirmedItem(id="C1", requirement="Yoga studio website", evidence_phrase="yoga studio"),
+        ],
+        unclear=[
+            RawUnclearItem(
+                id="U1",
+                requirement="Modern design",
+                evidence_phrase="modern",
+                ambiguity_tag="Subjective Adjective",
+                explanation="Subjective aesthetic term.",
+            ),
+            RawUnclearItem(
+                id="U2",
+                requirement="Urgent delivery",
+                evidence_phrase="ASAP",
+                ambiguity_tag="Missing Metric",
+                explanation="No concrete deadline.",
+            ),
+        ],
+        missing=[
+            RawMissingItem(
+                id="M1",
+                decision="Class schedules, booking systems, or payment processing needs",
+                why_it_matters="Affects backend and integration scope.",
+            ),
+            RawMissingItem(
+                id="M2",
+                decision="Required website pages",
+                why_it_matters="Determines page count.",
+            ),
+            RawMissingItem(
+                id="M3",
+                decision="Content ownership",
+                why_it_matters="Determines who writes copy and provides photos.",
+            ),
+            RawMissingItem(
+                id="M4",
+                decision="Hosting preference",
+                why_it_matters="Affects deployment.",
+            ),
+            RawMissingItem(
+                id="M5",
+                decision="Analytics tracking",
+                why_it_matters="Optional telemetry.",
+            ),
+        ],
+        # Intentionally omit almost all questions so post-validation must synthesize them!
+        questions=[],
+    )
+
+    text = "Hi, we run a small yoga studio and need a modern website ASAP."
+    res = verify_and_normalize_analysis(text, raw, analysis_mode="gemini")
+
+    # Max 6 missing items, split cleanly, budget included
+    assert len(res.missing) <= 6
+    assert any("budget" in m.decision.lower() for m in res.missing)
+    for m in res.missing:
+        assert "," not in m.decision
+        assert " or " not in m.decision.lower()
+        assert " and " not in m.decision.lower()
+
+    # Every U# and M# has at least one linked question
+    linked = {q.related_item_id for q in res.questions}
+    for u in res.unclear:
+        assert u.id in linked
+    for m in res.missing:
+        assert m.id in linked
+
+    # Dense sequential priorities P1..PN with no gaps, Missing Metric before Missing Decision before Subjective Adjective
+    assert [q.priority for q in res.questions] == list(range(1, len(res.questions) + 1))
+    assert res.questions[0].category == "Missing Metric"
+    assert res.questions[-1].category == "Subjective Adjective"
 

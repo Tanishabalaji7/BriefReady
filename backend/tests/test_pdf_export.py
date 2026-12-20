@@ -67,6 +67,7 @@ def test_export_pdf_generates_valid_document_with_expected_sections():
             {
                 "id": "Q1",
                 "question": "Could you share 2-3 visual reference websites?",
+                "related_item_id": "U1",
                 "priority": 5,
                 "category": "Subjective Adjective",
                 "reason": "Clarifies 'modern'.",
@@ -88,11 +89,65 @@ def test_export_pdf_generates_valid_document_with_expected_sections():
     assert "Original Client Request" in extracted
     assert "Approved Confirmed Requirements" in extracted
     assert "Deliverables Checklist" in extracted
+    # Deliverables taken strictly from approved requirements (3 approved -> no extra unapproved deliverables)
+    assert "Build a bakery showcase website" in extracted
+    assert "Target launch date confirmed as June 15" in extracted
+    assert "Required pages: Home, Menu, Contact" in extracted
+    assert "Product Gallery Section" not in extracted
+    # Questions table legend, Linked item column, P1/P2 gap-free numbering, and auto-synthesized question for M1
+    assert "P1 = ask first. Lower numbers block scoping or estimating." in extracted
+    assert "Linked item" in extracted
+    assert "P1" in extracted
+    assert "P2" in extracted
+    assert "M1" in extracted
+    assert "U1" in extracted
     assert "To Be Confirmed" in extracted
     assert "To be confirmed" in extracted
     assert "not a legal contract" in extracted
     assert "Page 1 of" in extracted
     assert "Approved client clarification" in extracted
+
+
+def test_export_pdf_empty_approved_shows_exact_deliverables_message():
+    payload = {
+        "project_title": "Yoga Studio Brief",
+        "original_request": "Hi, we run a small yoga studio and need a new website ASAP.",
+        "analysis_mode": "gemini",
+        "approved_requirements": [],
+        "deliverables": [{"text": "Should not appear when nothing is approved", "completed": False}],
+        "unresolved_items": [
+            {
+                "id": "U1",
+                "requirement": "Urgent delivery",
+                "evidence_phrase": "ASAP",
+                "ambiguity_tag": "Missing Metric",
+                "explanation": "No date specified.",
+            }
+        ],
+        "missing_decisions": [
+            {
+                "id": "M1",
+                "decision": "Project budget range",
+                "why_it_matters": "Guides scope.",
+            }
+        ],
+        "questions": [],
+    }
+
+    res = client.post("/api/export-pdf", json=payload)
+    assert res.status_code == 200
+    reader = PdfReader(BytesIO(res.content))
+    extracted = "\n".join(page.extract_text() or "" for page in reader.pages)
+
+    assert (
+        "No deliverables yet. This checklist is filled in from approved requirements as they are confirmed."
+        in extracted
+    )
+    assert "Should not appear when nothing is approved" not in extracted
+    assert "P1 = ask first. Lower numbers block scoping or estimating." in extracted
+    assert "Linked item" in extracted
+    assert "P1" in extracted and "P2" in extracted
+    assert "U1" in extracted and "M1" in extracted
 
 
 def test_export_pdf_long_original_request_flows_across_multiple_pages():

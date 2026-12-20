@@ -25,7 +25,8 @@ from reportlab.platypus import (
     TableStyle,
 )
 
-from app.schemas.export import ExportPdfRequest
+from app.schemas.export import ExportPdfRequest, ExportQuestionItem
+from app.services.analysis_pipeline import question_urgency_sort_key
 
 # BriefReady Visual Identity
 NAVY = colors.HexColor("#010736")
@@ -463,28 +464,33 @@ def generate_brief_pdf(payload: ExportPdfRequest) -> bytes:
         )
         story.append(approved_table)
 
-    # 4. Deliverables Checklist
+    # 4. Deliverables Checklist (strictly derived from approved requirements only)
     add_section_heading("3. Deliverables Checklist")
-    if not payload.deliverables:
+    if not payload.approved_requirements:
         story.append(
             Paragraph(
-                "<i>No deliverables listed yet. Add deliverables once core requirements are approved.</i>",
+                "No deliverables yet. This checklist is filled in from approved requirements as they are confirmed.",
                 styles["muted"],
             )
         )
     else:
+        completed_by_text = {
+            d.text.strip().lower(): d.completed for d in payload.deliverables if d.text.strip()
+        }
         deliv_rows = [
             [
                 Paragraph("Status", styles["table_header"]),
-                Paragraph("Deliverable", styles["table_header"]),
+                Paragraph("Deliverable (from Approved Scope)", styles["table_header"]),
             ]
         ]
-        for deliv in payload.deliverables:
-            mark = "[x] Ready" if deliv.completed else "[ ] Planned"
+        for req_item in payload.approved_requirements:
+            req_text = req_item.requirement.strip()
+            is_done = completed_by_text.get(req_text.lower(), False)
+            mark = "[x] Ready" if is_done else "[ ] Planned"
             deliv_rows.append(
                 [
                     Paragraph(mark, styles["table_cell_bold"]),
-                    Paragraph(_safe(deliv.text), styles["table_cell"]),
+                    Paragraph(_safe(req_text), styles["table_cell"]),
                 ]
             )
         deliv_table = Table(
@@ -624,7 +630,56 @@ def generate_brief_pdf(payload: ExportPdfRequest) -> bytes:
 
     # 7. Questions Requiring Client Clarification
     add_section_heading("6. Questions Requiring Client Clarification")
-    if not payload.questions:
+
+    # Safety validation before building PDF: ensure every open U# and M# item has a linked question
+    prepared_questions: list[ExportQuestionItem] = list(payload.questions)
+    covered_ids = {q.related_item_id for q in prepared_questions if q.related_item_id}
+    unresolved_by_id = {u.id: u for u in payload.unresolved_items}
+    missing_by_id = {m.id: m for m in payload.missing_decisions}
+
+    for u in payload.unresolved_items:
+        if u.id not in covered_ids:
+            phrase_ref = f'"{u.evidence_phrase}"' if u.evidence_phrase else u.requirement
+            if u.ambiguity_tag.lower() == "contradiction":
+                q_text = f"Could you clarify the conflicting requirement around {phrase_ref}?"
+            elif u.ambiguity_tag.lower() == "missing metric":
+                q_text = f"Could you provide a concrete deadline or measurable target for {phrase_ref}?"
+            elif u.ambiguity_tag.lower() == "hidden scope multiplier":
+                q_text = f"What specific capabilities should be included for {phrase_ref}?"
+            else:
+                q_text = f"Could you share examples or clear criteria for what {phrase_ref} means?"
+            prepared_questions.append(
+                ExportQuestionItem(
+                    id=f"Q{len(prepared_questions) + 1}",
+                    question=q_text,
+                    related_item_id=u.id,
+                    priority=1,
+                    category=u.ambiguity_tag,
+                    reason=u.explanation,
+                )
+            )
+            covered_ids.add(u.id)
+
+    for m in payload.missing_decisions:
+        if m.id not in covered_ids:
+            lower_dec = m.decision.lower()
+            if any(k in lower_dec for k in ("budget", "cost", "price")):
+                q_text = "What is your target budget range for this project?"
+            else:
+                q_text = f"Could you clarify your decision regarding {m.decision.strip().rstrip('.?').lower()}?"
+            prepared_questions.append(
+                ExportQuestionItem(
+                    id=f"Q{len(prepared_questions) + 1}",
+                    question=q_text,
+                    related_item_id=m.id,
+                    priority=1,
+                    category="Missing Decision",
+                    reason=m.why_it_matters,
+                )
+            )
+            covered_ids.add(m.id)
+
+    if not prepared_questions:
         story.append(
             Paragraph(
                 "<i>No open clarification questions remain.</i>",
@@ -632,13 +687,32 @@ def generate_brief_pdf(payload: ExportPdfRequest) -> bytes:
             )
         )
     else:
-        sorted_qs = sorted(
-            payload.questions,
-            key=lambda q: (0 if q.category.lower() == "contradiction" else 1, q.priority),
+        story.append(
+            Paragraph(
+                "P1 = ask first. Lower numbers block scoping or estimating.",
+                styles["section_intro"],
+            )
         )
+
+        def _pdf_q_sort_key(pair: tuple[int, ExportQuestionItem]) -> tuple[int, int, int]:
+            orig_idx, q = pair
+            rel_text = q.question
+            if q.related_item_id and q.related_item_id in missing_by_id:
+                m_ref = missing_by_id[q.related_item_id]
+                rel_text = f"{m_ref.decision} {m_ref.why_it_matters}"
+            elif q.related_item_id and q.related_item_id in unresolved_by_id:
+                u_ref = unresolved_by_id[q.related_item_id]
+                rel_text = f"{u_ref.requirement} {u_ref.evidence_phrase or ''}"
+            return question_urgency_sort_key(q.category, rel_text, orig_idx)
+
+        sorted_qs = [
+            q for _, q in sorted(enumerate(prepared_questions), key=_pdf_q_sort_key)
+        ]
+
         q_rows = [
             [
                 Paragraph("Priority", styles["table_header"]),
+                Paragraph("Linked item", styles["table_header"]),
                 Paragraph("Category", styles["table_header"]),
                 Paragraph("Question & Context", styles["table_header"]),
             ]
@@ -661,16 +735,18 @@ def generate_brief_pdf(payload: ExportPdfRequest) -> bytes:
             q_body = f"<b>{_safe(q.question)}</b>"
             if q.reason:
                 q_body += f"<br/><font color='#475569'>Reason: {_safe(q.reason)}</font>"
+            linked_label = _safe(q.related_item_id) if q.related_item_id else "—"
             q_rows.append(
                 [
-                    Paragraph(f"<b>P{q.priority}</b> ({_safe(q.id)})", styles["table_cell"]),
+                    Paragraph(f"<b>P{idx}</b>", styles["table_cell"]),
+                    Paragraph(f"<b>{linked_label}</b>", styles["table_cell"]),
                     Paragraph(_safe(q.category), styles["table_cell"]),
                     Paragraph(q_body, styles["table_cell"]),
                 ]
             )
         q_table = Table(
             q_rows,
-            colWidths=[22 * mm, 36 * mm, usable_width - 58 * mm],
+            colWidths=[16 * mm, 21 * mm, 33 * mm, usable_width - 70 * mm],
             repeatRows=1,
         )
         q_table.setStyle(TableStyle(q_styles))
