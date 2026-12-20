@@ -180,6 +180,59 @@ def test_export_pdf_long_original_request_flows_across_multiple_pages():
     assert f"Page {len(reader.pages)} of {len(reader.pages)}" in full_text
 
 
+def test_export_pdf_section4_empty_state_wording_distinguishes_never_detected_vs_resolved():
+    # Case 1: No unresolved items AND none were ever resolved -> never claim "have been resolved"
+    payload_clean = {
+        "project_title": "Clean Scope Brief",
+        "original_request": "Build a 3-page static brochure site with Home, About, and Contact.",
+        "analysis_mode": "gemini",
+        "approved_requirements": [
+            {
+                "id": "C1",
+                "requirement": "Build a 3-page static brochure site",
+                "evidence_phrase": "3-page static brochure site",
+                "source_type": "original",
+            }
+        ],
+        "deliverables": [],
+        "unresolved_items": [],
+        "missing_decisions": [],
+        "questions": [],
+    }
+    res_clean = client.post("/api/export-pdf", json=payload_clean)
+    assert res_clean.status_code == 200
+    text_clean = "\n".join(p.extract_text() or "" for p in PdfReader(BytesIO(res_clean.content)).pages)
+    assert "No ambiguous or contradictory wording was detected in the original request." in text_clean
+    assert "have been resolved" not in text_clean
+
+    # Case 2: Unclear items existed and were approved via clarification -> OK to say resolved
+    payload_resolved = {
+        "project_title": "Resolved Brief",
+        "original_request": "Build a modern brochure site.",
+        "analysis_mode": "gemini",
+        "approved_requirements": [
+            {
+                "id": "C1",
+                "requirement": "Minimalist typography and navy palette",
+                "evidence_phrase": "modern",
+                "source_type": "clarification_unclear",
+                "client_answer": "Use minimalist typography and navy palette.",
+            }
+        ],
+        "deliverables": [],
+        "unresolved_items": [],
+        "missing_decisions": [],
+        "questions": [],
+    }
+    res_resolved = client.post("/api/export-pdf", json=payload_resolved)
+    assert res_resolved.status_code == 200
+    text_resolved = "\n".join(
+        p.extract_text() or "" for p in PdfReader(BytesIO(res_resolved.content)).pages
+    )
+    assert "All previously identified ambiguities and contradictions have been resolved." in text_resolved
+    assert "No ambiguous or contradictory wording was detected" not in text_resolved
+
+
 def test_export_pdf_rejects_empty_original_request():
     res = client.post(
         "/api/export-pdf",

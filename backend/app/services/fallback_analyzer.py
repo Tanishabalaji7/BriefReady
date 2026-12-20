@@ -403,7 +403,7 @@ PENDING_DEPENDENCY_PATTERNS: list[tuple[re.Pattern[str], str, str, str]] = [
     (
         re.compile(
             r"\b(?:the\s+(?:email\s+)?address\s+I\s+(?:give|send|share\s+with)\s+you|"
-            r"email\s+address\s+(?:later|soon|to\s+be\s+provided))\b",
+            r"email\s+address\s+(?:later|soon|shortly|to\s+follow|to\s+be\s+provided))\b",
             re.IGNORECASE,
         ),
         "Recipient email address for contact form not yet provided",
@@ -412,9 +412,9 @@ PENDING_DEPENDENCY_PATTERNS: list[tuple[re.Pattern[str], str, str, str]] = [
     ),
     (
         re.compile(
-            r"\b(?:I'll|I\s+will|we'll|we\s+will)\s+(?:send|provide|share|email)\s+"
-            r"(?:the\s+|our\s+|my\s+)?(?:content|copy|text|photos?|images?|assets?|materials?)"
-            r"(?:\s+and\s+(?:photos?|images?|copy|text|assets?))?",
+            r"\b(?:I'll|I\s+will|we'll|we\s+will)\s+(?:send|provide|share|email|forward|give\s+you)\s+"
+            r"(?:(?:the|our|my|all)\s+)?(?:content|copy|text|photos?|images?|assets?|materials?)"
+            r"(?:\s+and\s+(?:photos?|images?|copy|text|assets?))?(?:\s+(?:later|soon|shortly|by\s+[A-Za-z0-9\s]+?))?(?=[.,;!?\n]|$)",
             re.IGNORECASE,
         ),
         "Client-supplied content and media pending delivery",
@@ -423,15 +423,52 @@ PENDING_DEPENDENCY_PATTERNS: list[tuple[re.Pattern[str], str, str, str]] = [
     ),
     (
         re.compile(
-            r"\b(?:I'll|I\s+will|we'll|we\s+will)\s+(?:send|provide|share)\s+"
-            r"(?:the\s+|our\s+|my\s+)?(?:logo|brand(?:ing)?|brand\s+guidelines|colors?|colours?)\b",
+            r"\b(?:I'll|I\s+will|we'll|we\s+will)\s+(?:send|provide|share|email|give\s+you)\s+"
+            r"(?:(?:the|our|my)\s+)?(?:logo|brand(?:ing)?|brand\s+guidelines|colors?|colours?)\b",
             re.IGNORECASE,
         ),
         "Client-supplied brand assets pending delivery",
         "Design implementation depends on receiving usable logo and brand files in the expected format.",
         "In what file format and by which date will you share the logo and brand assets?",
     ),
+    (
+        re.compile(
+            r"\b(?:I'll|I\s+will|we'll|we\s+will)\s+(?:send|share|provide|email|forward|give\s+you)\s+"
+            r"(?:it|them|that|those|the\s+details|the\s+info|the\s+credentials|access|more\s+details)"
+            r"(?:\s+(?:later|soon|shortly|tomorrow|next\s+week))?\b",
+            re.IGNORECASE,
+        ),
+        "Client promised to provide required details later",
+        "Project work or configuration is blocked until the client delivers the promised information.",
+        "What exact details will you share, and when can we expect them?",
+    ),
 ]
+
+
+def detect_pending_dependency_promises(text: str) -> list[tuple[int, int, str, str, str, str]]:
+    """Detect all client promises to provide something later.
+
+    Returns non-overlapping tuples of:
+      (start, end, verbatim_phrase, requirement, explanation, question)
+    """
+    found: list[tuple[int, int, str, str, str, str]] = []
+    claimed: list[tuple[int, int]] = []
+    for pattern, req, explanation, q_text in PENDING_DEPENDENCY_PATTERNS:
+        for match in pattern.finditer(text):
+            start, end = match.start(), match.end()
+            phrase = match.group(0).strip(" \t\r\n.,;:")
+            if not phrase:
+                continue
+            adj_start = text.find(phrase, start)
+            if adj_start == -1:
+                continue
+            adj_end = adj_start + len(phrase)
+            if _overlaps_any(adj_start, adj_end, claimed):
+                continue
+            claimed.append((adj_start, adj_end))
+            found.append((adj_start, adj_end, phrase, req, explanation, q_text))
+    found.sort(key=lambda item: item[0])
+    return found
 
 
 def _extract_missing_decisions(text: str) -> list[tuple[str, str, str]]:

@@ -16,7 +16,10 @@ from app.schemas.analysis import (
     RawMissingItem,
     UnclearItem,
 )
-from app.services.fallback_analyzer import analyze_with_fallback
+from app.services.fallback_analyzer import (
+    analyze_with_fallback,
+    detect_pending_dependency_promises,
+)
 from app.services.gemini_analyzer import GeminiAnalysisError, analyze_with_gemini
 from app.utils.span_matcher import match_evidence_span, normalize_with_index_map
 
@@ -454,12 +457,36 @@ def question_urgency_sort_key(
     return (7, 0, original_index)
 
 
+def _find_missing_pending_promises(
+    original_text: str,
+    unclear_items: list[UnclearItem],
+) -> list[tuple[int, int, str, str, str, str]]:
+    """Return any detected 'provide later' promise phrases not covered by a Pending Dependency item."""
+    promises = detect_pending_dependency_promises(original_text)
+    if not promises:
+        return []
+
+    pending_spans = [
+        (u.start, u.end)
+        for u in unclear_items
+        if u.ambiguity_tag == "Pending Dependency"
+    ]
+    missing: list[tuple[int, int, str, str, str, str]] = []
+    for promise in promises:
+        p_start, p_end = promise[0], promise[1]
+        covered = any(p_start < u_end and p_end > u_start for u_start, u_end in pending_spans)
+        if not covered:
+            missing.append(promise)
+    return missing
+
+
 def verify_and_normalize_analysis(
     original_text: str,
     raw_output: RawAnalysisOutput,
     *,
     analysis_mode: str,
     fallback_reason: Optional[str] = None,
+    enforce_pending_dependencies: bool = True,
 ) -> AnalyzeResponse:
     """Verify every Confirmed and Unclear item against original_text and compute exact offsets.
 
@@ -546,6 +573,24 @@ def verify_and_normalize_analysis(
                 end=end,
             )
         )
+
+    # Never-empty check: if the request contains a promise to provide something later,
+    # ensure a "Pending Dependency" Unclear item exists for each detected promise.
+    if enforce_pending_dependencies:
+        missing_promises = _find_missing_pending_promises(original_text, unclear)
+        for p_start, p_end, _phrase, req, explanation, _q_text in missing_promises:
+            new_id = f"U{len(unclear) + 1}"
+            unclear.append(
+                UnclearItem(
+                    id=new_id,
+                    requirement=req,
+                    evidence_phrase=original_text[p_start:p_end],
+                    ambiguity_tag="Pending Dependency",
+                    explanation=explanation,
+                    start=p_start,
+                    end=p_end,
+                )
+            )
 
     # Normalize Missing items: split combined, merge duplicates, ensure budget, max 6
     missing, missing_id_remap = _normalize_missing_items(original_text, raw_output.missing)
@@ -691,6 +736,33 @@ def run_analysis_pipeline(text: str, settings: Settings) -> AnalyzeResponse:
     else:
         try:
             raw_output = analyze_with_gemini(text, settings)
+            # Never-empty check: if the request promises to provide something later and
+            # Gemini omitted any Pending Dependency item (or returned empty unclear), regenerate once.
+            preliminary = verify_and_normalize_analysis(
+                text,
+                raw_output,
+                analysis_mode="gemini",
+                enforce_pending_dependencies=False,
+            )
+            missing_promises = _find_missing_pending_promises(text, preliminary.unclear)
+            if missing_promises:
+                missed_phrases = ", ".join(f'"{p[2]}"' for p in missing_promises)
+                logger.info(
+                    "Regenerating Gemini analysis: missed Pending Dependency promise(s): %s",
+                    missed_phrases,
+                )
+                reminder = (
+                    f"The client text contains explicit promise(s) to provide something later: {missed_phrases}. "
+                    'Your "unclear" list MUST include a "Pending Dependency" item with exact verbatim evidence_phrase '
+                    "for EACH of these promises, plus a concrete linked question asking for each."
+                )
+                try:
+                    raw_output = analyze_with_gemini(text, settings, extra_reminder=reminder)
+                except GeminiAnalysisError as regen_exc:
+                    logger.warning(
+                        "Gemini regeneration failed (%s); keeping initial response and enforcing Pending Dependency coverage.",
+                        regen_exc,
+                    )
         except GeminiAnalysisError as exc:
             logger.warning("Falling back to rule-based analyzer: %s", exc)
             raw_output = analyze_with_fallback(text)
@@ -702,4 +774,5 @@ def run_analysis_pipeline(text: str, settings: Settings) -> AnalyzeResponse:
         raw_output,
         analysis_mode=analysis_mode,
         fallback_reason=fallback_reason,
+        enforce_pending_dependencies=True,
     )

@@ -475,3 +475,59 @@ def test_question_quality_dedupes_design_splits_hosting_domain_blocks_templates_
     assert any("domain" in q.question.lower() and "dns" in q.question.lower() for q in res.questions)
     assert [q.priority for q in res.questions] == list(range(1, len(res.questions) + 1))
 
+
+def test_never_empty_pending_dependency_check_regenerates_when_gemini_returns_empty_unclear():
+    text = (
+        "Build a 4-page site in React. I'll send the content next week. "
+        "Send contact form replies to the address I give you. For the logo, I'll share it soon."
+    )
+    empty_unclear_response = {
+        "confirmed": [
+            {"id": "C1", "requirement": "4-page React site", "evidence_phrase": "4-page site in React"}
+        ],
+        "unclear": [],
+        "missing": [],
+        "questions": [],
+    }
+    regenerated_response = {
+        "confirmed": [
+            {"id": "C1", "requirement": "4-page React site", "evidence_phrase": "4-page site in React"}
+        ],
+        "unclear": [
+            {
+                "id": "U1",
+                "requirement": "Content promised later",
+                "evidence_phrase": "I'll send the content next week",
+                "ambiguity_tag": "Pending Dependency",
+                "explanation": "Content format and delivery are pending.",
+            }
+            # Deliberately still missing "the address I give you" and "I'll share it" to verify fallback enforcement too
+        ],
+        "missing": [],
+        "questions": [],
+    }
+
+    fake_client = MagicMock()
+    fake_client.models.generate_content.side_effect = [
+        SimpleNamespace(text=json.dumps(empty_unclear_response)),
+        SimpleNamespace(text=json.dumps(regenerated_response)),
+    ]
+
+    with patch("app.services.gemini_analyzer.genai.Client", return_value=fake_client):
+        res = run_analysis_pipeline(text, _make_settings(api_key="test-fake-key"))
+
+    # Must have regenerated once (2 Gemini calls total)
+    assert fake_client.models.generate_content.call_count == 2
+    assert res.analysis_mode == "gemini"
+    # Unclear list MUST NOT be empty and MUST cover all three promises as Pending Dependency
+    pending = [u for u in res.unclear if u.ambiguity_tag == "Pending Dependency"]
+    assert len(pending) == 3
+    phrases = " | ".join(u.evidence_phrase.lower() for u in pending)
+    assert "i'll send the content" in phrases
+    assert "the address i give you" in phrases
+    assert "i'll share it" in phrases
+    # Every Pending Dependency has a linked question
+    linked = {q.related_item_id for q in res.questions}
+    for u in pending:
+        assert u.id in linked
+

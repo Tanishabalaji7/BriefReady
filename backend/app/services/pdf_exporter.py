@@ -521,12 +521,16 @@ def generate_brief_pdf(payload: ExportPdfRequest) -> bytes:
     # 5. Unresolved Requirements (To be confirmed)
     add_section_heading("4. Unresolved Requirements (To Be Confirmed)")
     if not payload.unresolved_items:
-        story.append(
-            Paragraph(
-                "<i>All previously identified ambiguities and contradictions have been resolved.</i>",
-                styles["muted"],
-            )
+        had_resolved_unclear = any(
+            item.source_type == "clarification_unclear"
+            for item in payload.approved_requirements
         )
+        empty_unclear_msg = (
+            "<i>All previously identified ambiguities and contradictions have been resolved.</i>"
+            if had_resolved_unclear
+            else "No ambiguous or contradictory wording was detected in the original request."
+        )
+        story.append(Paragraph(empty_unclear_msg, styles["muted"]))
     else:
         story.append(
             Paragraph(

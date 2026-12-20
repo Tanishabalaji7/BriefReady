@@ -112,10 +112,17 @@ def _strip_json_fences(raw_text: str) -> str:
     return cleaned
 
 
-def _call_gemini_sync(client: Any, model: str, text: str) -> str:
+def _call_gemini_sync(
+    client: Any,
+    model: str,
+    text: str,
+    extra_reminder: str | None = None,
+) -> str:
+    reminder_block = f"\n\nIMPORTANT CORRECTION REQUIRED:\n{extra_reminder}\n" if extra_reminder else ""
     prompt = (
         "Analyze the following raw client request exactly as written. "
-        "Do not rewrite the request. Return ONLY the JSON object.\n\n"
+        "Do not rewrite the request. Return ONLY the JSON object."
+        f"{reminder_block}\n\n"
         "--- CLIENT REQUEST START ---\n"
         f"{text}\n"
         "--- CLIENT REQUEST END ---"
@@ -135,7 +142,12 @@ def _call_gemini_sync(client: Any, model: str, text: str) -> str:
     return output_text
 
 
-def analyze_with_gemini(text: str, settings: Settings) -> RawAnalysisOutput:
+def analyze_with_gemini(
+    text: str,
+    settings: Settings,
+    *,
+    extra_reminder: str | None = None,
+) -> RawAnalysisOutput:
     """Call Google Gemini via google-genai SDK and strictly validate the JSON output."""
     if not settings.has_gemini_key:
         raise GeminiAnalysisError("GEMINI_API_KEY is not configured.")
@@ -147,7 +159,7 @@ def analyze_with_gemini(text: str, settings: Settings) -> RawAnalysisOutput:
         raise GeminiAnalysisError("Failed to initialize Gemini client.") from exc
 
     executor = ThreadPoolExecutor(max_workers=1)
-    future = executor.submit(_call_gemini_sync, client, settings.gemini_model, text)
+    future = executor.submit(_call_gemini_sync, client, settings.gemini_model, text, extra_reminder)
     try:
         raw_text = future.result(timeout=settings.gemini_timeout_seconds)
     except FuturesTimeoutError as exc:
