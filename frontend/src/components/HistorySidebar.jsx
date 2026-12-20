@@ -376,7 +376,12 @@ export function HistorySidebar({
                           title={item.has_results ? countsTooltip : 'Not yet analyzed'}
                         >
                           {!item.has_results ? (
-                            <span className="tag-badge tag-pending">Not yet analyzed</span>
+                            <span
+                              className="tag-badge tag-pending"
+                              title="Not yet analyzed"
+                            >
+                              Not yet analyzed
+                            </span>
                           ) : (
                             <>
                               <span

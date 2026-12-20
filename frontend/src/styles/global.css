@@ -23,6 +23,12 @@ textarea {
   color: inherit;
 }
 
+input::placeholder,
+textarea::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+
 button:focus-visible,
 input:focus-visible,
 textarea:focus-visible,
@@ -340,7 +346,7 @@ textarea:focus-visible,
 }
 
 .char-counter {
-  font-size: 0.78rem;
+  font-size: 12px;
   color: var(--text-muted);
   font-family: var(--font-mono);
 }
@@ -1303,6 +1309,7 @@ textarea:focus-visible,
   from {
     transform: rotate(0deg);
   }
+
   to {
     transform: rotate(360deg);
   }
@@ -1700,7 +1707,7 @@ textarea:focus-visible,
 }
 
 .sidebar-group-heading {
-  font-size: 0.72rem;
+  font-size: 12px;
   font-weight: 800;
   text-transform: uppercase;
   letter-spacing: 0.05em;

@@ -22,6 +22,16 @@ import { verifyReloadedItems } from './utils/evidenceCheck';
 
 const SAVE_HISTORY_KEY = 'briefready_save_history';
 
+function clearUrlHash() {
+  if (typeof window !== 'undefined' && window.location && window.location.hash) {
+    window.history.replaceState(
+      null,
+      '',
+      window.location.pathname + window.location.search
+    );
+  }
+}
+
 function deriveHistoryStatus(confirmed, unclear, missing) {
   const hasApproved = confirmed.some((item) => item.approved);
   return hasApproved && unclear.length === 0 && missing.length === 0
@@ -107,6 +117,13 @@ export default function App() {
     };
   }, []);
 
+  // Clear any stale URL hash (e.g. #clarification-questions) when on the empty start screen
+  useEffect(() => {
+    if (!analysis && authStatus !== 'loading') {
+      clearUrlHash();
+    }
+  }, [analysis, authStatus]);
+
   const canSaveHistory = Boolean(user) && saveHistoryEnabled;
 
   const handleToggleSaveHistory = (enabled) => {
@@ -119,12 +136,14 @@ export default function App() {
   };
 
   const handleAuthenticated = (authenticatedUser) => {
+    clearUrlHash();
     setUser(authenticatedUser);
     setAuthStatus('authenticated');
     setHistoryRefreshKey((k) => k + 1);
   };
 
   const handleContinueWithoutSaving = () => {
+    clearUrlHash();
     setUser(null);
     setAuthStatus('guest');
     setSaveHistoryEnabled(false);
@@ -302,6 +321,7 @@ export default function App() {
   };
 
   const handleReset = () => {
+    clearUrlHash();
     setAnalysis(null);
     setRawText('');
     setConfirmedItems([]);
