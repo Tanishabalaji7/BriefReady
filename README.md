@@ -8,31 +8,34 @@
 
 ## What BriefReady Does
 
-Freelancers regularly receive project requests across messy emails, chat threads, and multi-speaker conversations packed with subjective adjectives, missing metrics, hidden scope multipliers, and conflicting statements.
+Freelancers regularly receive project requests across messy emails, chat threads, and multi-speaker conversations packed with subjective adjectives, missing metrics, hidden scope multipliers, pending dependencies, and conflicting statements.
 
 BriefReady preserves the client's original request verbatim and converts it into a structured, reviewable, evidence-backed workspace:
 
 1. **Confirmed** — Explicit requirements supported directly by verbatim spans in the original text. Every extracted item starts unapproved (`approved: false`) and enters agreed scope **only** after explicit human approval.
-2. **Unclear** — Ambiguous, risky, or contradictory requirements tagged with one of four exact categories:
-   - `Subjective Adjective` (e.g., *modern*, *beautiful*, *professional*, *simple to use*)
+2. **Unclear** — Ambiguous, risky, dependent, or contradictory requirements tagged with exact categories:
+   - `Subjective Adjective` (e.g., *modern*, *beautiful*, *professional*, *clean*)
    - `Missing Metric` (e.g., *ASAP*, *fast*, *affordable*, *high performance*)
    - `Hidden Scope Multiplier` (e.g., *simple login system*, *payments*, *admin panel*)
+   - `Pending Dependency` (e.g., *I'll send the content*, *at the address I give you*)
    - `Contradiction` (e.g., *launch next week* vs. *launch date is June 15*)
-3. **Missing** — Important project decisions absent from the client request (flagged strictly as open decisions to clarify — never fabricated as requirements or paired with fake evidence).
+3. **Missing** — Single-decision project questions absent from the client request (flagged strictly as open decisions to clarify — never fabricated as requirements or paired with fake evidence).
 
 ---
 
-## Main Features (Round 2 MVP)
+## Key Features
 
-- **Split-View Analysis Workspace**: Original verbatim client request on the left; three distinct analysis columns (**Confirmed**, **Unclear**, **Missing**) on the right.
-- **Index-Based Interactive Highlighting**: Renders Green (Confirmed), Amber (Unclear), and Red (Contradiction) highlights by slicing the untouched original string using backend-computed `[start, end]` character offsets (never `String.replace()`), enforcing strict overlap priority: `Contradiction > Unclear > Confirmed`.
-- **Two-Way Click Tracing**: Clicking a card scrolls to and focuses its exact phrase in the original text; clicking any highlight selects and scrolls to its matching card via stable item IDs.
-- **Prioritized Clarification Questions**: Contradictions are always sorted first (`Priority 1`), with one-click **Copy Questions** formatted for sending directly to clients.
-- **Manual Client Answer & Explicit Approval Workflow**: Paste client answers inline on Unclear or Missing cards. Pasting **never** auto-approves; only clicking **Approve** promotes the item into Confirmed while keeping original wording and post-request clarifications cleanly separated.
-- **Editable Project Brief**: Refine the brief title, scope notes, approved requirement wording, deliverables checklist, and copyable text. Unresolved items and missing decisions remain explicitly marked **"To be confirmed"**.
-- **Publication-Grade A4 PDF Export**: Downloads a clean ReportLab PDF preserving scope discipline, verbatim original request (flowing cleanly across pages), page numbers, Unicode handling, and a non-legal-contract scoping disclaimer.
-- **Resilient Fallback Mode**: Works even when `GEMINI_API_KEY` is missing, Gemini is unreachable, times out, or returns malformed output, clearly displaying when Fallback Mode is active.
-- **Light / Dark Theme Toggle & Responsive Design**: Accessible BriefReady Navy/Blue/Cream palette across desktop and mobile viewports.
+- **Split-View Tabbed Workspace**: Sticky verbatim Original Client Request on the left; tabbed **Confirmed / Unclear / Missing** panel with live item counts on the right.
+- **Index-Based Interactive Highlighting**: Renders Green (Confirmed), Amber (Unclear), and Red (Contradiction) highlights by slicing the untouched original string using backend-computed `[start, end]` offsets (never `String.replace()`), enforcing strict overlap priority: `Contradiction > Unclear > Confirmed`, plus `2px` bottom category borders.
+- **Two-Way Click Tracing**: Clicking a card scrolls to and focuses its exact phrase in the original request; clicking any source highlight automatically switches to the right category tab and scrolls to its matching card.
+- **Prioritized Clarification Questions**: Contradictions sorted first (`P1`, gap-free numbering), every open Unclear/Missing item linked to a specific question with consequence-based reasons, and one-click **Copy Questions**.
+- **Manual Clarification & Explicit Approval**: Paste client replies inline on Unclear or Missing cards. Pasting **never** auto-approves; only clicking **Approve** promotes the item into Confirmed while keeping original wording and post-request clarifications clearly separated.
+- **Editable Project Brief & A4 PDF Export**: Edit brief title, notes, approved requirements, and deliverables checklist, then copy or download a publication-grade ReportLab A4 PDF styled in BriefReady's Deep Burgundy palette. Unresolved items stay marked **"To be confirmed"**.
+- **Per-User Accounts & Analysis History**:
+  - Email + password accounts (`bcrypt` salted hashes, signed `HttpOnly` `SameSite=Lax` 7-day session cookie, rate-limited login) plus **"Continue without saving"** guest mode and optional Examiner Demo account seeding (`DEMO_EMAIL` / `DEMO_PASSWORD`).
+  - Collapsible left sidebar with Today / Yesterday / Earlier grouping, debounced search with match highlights, reload-time evidence verification, Duplicate (text-only copy), direct History PDF export, Delete, Clear All, and a Save History toggle.
+- **Resilient Fallback Mode**: Automatically falls back to a deterministic rule-based analyzer when `GEMINI_API_KEY` is missing, Gemini times out, or AI JSON fails validation.
+- **WCAG AA Light & Dark Themes**: Warm Cosmic Latte / Mocha Cream / Deep Burgundy light theme and high-contrast dark theme with dark scrollbars.
 
 ---
 
@@ -40,56 +43,58 @@ BriefReady preserves the client's original request verbatim and converts it into
 
 | Layer | Technologies |
 | --- | --- |
-| **Frontend** | React 18, Vite 6, JavaScript (JSX), CSS Design Tokens, Lucide Icons, Vitest + React Testing Library |
-| **Backend** | Python 3.13+, FastAPI, Pydantic v2, Uvicorn, ReportLab, Pytest, HTTPX, PyPDF |
+| **Frontend** | React 18, Vite 6, JSX, CSS Design Tokens, Lucide Icons, Vitest + React Testing Library |
+| **Backend** | Python 3.12+, FastAPI, Pydantic v2, Uvicorn, SQLite (`briefready.db`), bcrypt, ReportLab, Pytest |
 | **AI Integration** | Google Gemini API via official `google-genai` SDK (server-side only) |
-| **State & Data** | Session-scoped in-memory frontend state (no database, no login/auth in Round 2) |
+| **Deployment** | Multi-stage `Dockerfile`, `render.yaml` (single-origin full-stack), `frontend/vercel.json` |
 
 ---
 
-## Architecture
+## Repository Structure
 
 ```text
 BriefReady/
 ├── backend/
 │   ├── app/
-│   │   ├── config.py                  # Env configuration & safe logging
-│   │   ├── main.py                    # FastAPI app, CORS, validation handlers
+│   │   ├── config.py                  # Environment configuration & safe logging
+│   │   ├── main.py                    # FastAPI app, CORS, SPA static serving
 │   │   ├── routes/
 │   │   │   ├── health.py              # GET  /api/health
 │   │   │   ├── analyze.py             # POST /api/analyze
-│   │   │   └── export.py              # POST /api/export-pdf
-│   │   ├── schemas/
-│   │   │   ├── analysis.py            # Strict Pydantic schemas for AI & API responses
-│   │   │   └── export.py              # Strict Pydantic schemas for PDF export
+│   │   │   ├── export.py              # POST /api/export-pdf
+│   │   │   ├── auth.py                # /api/auth/register, login, logout, me, demo-info
+│   │   │   └── history.py             # /api/history CRUD, search, duplicate, PDF export
+│   │   ├── schemas/                   # Strict Pydantic models (analysis, export, auth, history)
 │   │   ├── services/
-│   │   │   ├── gemini_analyzer.py     # google-genai SDK integration & system prompt
+│   │   │   ├── gemini_analyzer.py     # google-genai SDK integration & prompt rules
 │   │   │   ├── fallback_analyzer.py   # Deterministic rule-based fallback analyzer
-│   │   │   ├── analysis_pipeline.py   # Orchestration, span verification & sorting
-│   │   │   └── pdf_exporter.py        # ReportLab A4 PDF generator
+│   │   │   ├── analysis_pipeline.py   # Orchestration, span verification, coverage & sorting
+│   │   │   ├── pdf_exporter.py        # ReportLab A4 PDF generator
+│   │   │   ├── auth_store.py          # bcrypt password auth, signed cookies, demo seeding
+│   │   │   └── history_store.py       # Parameterised SQLite per-user history store
 │   │   └── utils/
 │   │       └── span_matcher.py        # Normalized-to-original character offset matcher
-│   ├── tests/
-│   │   ├── test_span_matcher.py
-│   │   ├── test_analysis.py
-│   │   └── test_pdf_export.py
+│   ├── tests/                         # 36 pytest tests (span, analysis, pdf, history, auth)
 │   ├── requirements.txt
 │   └── .env.example
 ├── frontend/
 │   ├── src/
-│   │   ├── components/                # TopNav, InputStage, AnalysisSummaryBar, OriginalRequestPane, AnalysisColumns, QuestionsPanel, BriefEditorPanel
+│   │   ├── components/                # TopNav, LoginScreen, HistorySidebar, InputStage, AnalysisSummaryBar, OriginalRequestPane, AnalysisColumns, QuestionsPanel, BriefEditorPanel
 │   │   ├── hooks/                     # useTheme
-│   │   ├── services/                  # api.js (configurable VITE_API_BASE_URL)
+│   │   ├── services/                  # api.js (cookie credentials + configurable VITE_API_BASE_URL)
 │   │   ├── styles/                    # tokens.css & global.css
-│   │   ├── utils/                     # highlightSpans.js, briefFormatter.js, sampleRequests.js
-│   │   ├── __tests__/                 # highlightSpans.test.js & App.test.jsx
+│   │   ├── utils/                     # highlightSpans.js, evidenceCheck.js, briefFormatter.js, sampleRequests.js
+│   │   ├── __tests__/                 # 11 Vitest tests (highlightSpans, App, History)
 │   │   ├── App.jsx
 │   │   └── main.jsx
 │   ├── package.json
 │   ├── vite.config.js
 │   ├── vercel.json
 │   └── .env.example
-├── render.yaml                        # Backend deployment blueprint (Render)
+├── Dockerfile                         # Multi-stage production build (React + FastAPI)
+├── .dockerignore
+├── render.yaml                        # One-click Render Web Service blueprint (Docker)
+├── start.sh                           # Single-command local build & run script
 ├── .env.example
 ├── .gitignore
 └── README.md
@@ -97,132 +102,93 @@ BriefReady/
 
 ---
 
-## Key Technical Components
-
-### 1. Normalized Evidence Span Matcher (`backend/app/utils/span_matcher.py`)
-- Never trusts AI-generated offsets and never modifies the original request text.
-- Builds a normalized projection alongside a parallel `index_map` mapping every normalized character index back to its exact index in the untouched original string.
-- Handles case differences, collapsed whitespace/newline runs, and smart-quote vs. straight-quote differences while returning exact `[start, end]` offsets into the unmodified original string.
-- Disambiguates repeated occurrences deterministically: prefers alphanumeric word-boundary matches, ranks by sentence-weighted contextual token overlap, prefers unused spans, and tie-breaks by earliest document position.
-- Drops any Confirmed or Unclear item whose `evidence_phrase` cannot be located in the original request, increments `dropped_count`, and removes orphaned questions referencing dropped items.
-
-### 2. Google Gemini Integration (`backend/app/services/gemini_analyzer.py`)
-- Uses the official `google-genai` SDK with `GEMINI_API_KEY` loaded exclusively on the backend.
-- Requests structured JSON output (`response_mime_type="application/json"`) under strict system instructions prohibiting invented requirements or fake evidence.
-- Enforces configurable timeouts (`GEMINI_TIMEOUT_SECONDS`) and strict Pydantic schema validation before passing items through the span matcher.
-- Forces `approved = False` server-side for all extracted Confirmed items.
-
-### 3. Deterministic Rule-Based Fallback (`backend/app/services/fallback_analyzer.py`)
-- Activates automatically when `GEMINI_API_KEY` is missing/placeholder, Gemini errors or times out, or AI JSON fails validation.
-- Detects subjective adjectives, missing metrics, hidden scope multipliers, conflicting dates/budgets/feature toggles, explicit confirmed requirements, and contextually relevant missing decisions.
-- Flows through the exact same normalized span matcher and sets `analysis_mode: "fallback"` so the UI clearly notifies the user.
-
-### 4. ReportLab PDF Export (`backend/app/services/pdf_exporter.py`)
-- Generates A4 PDFs styled in BriefReady's Midnight Navy / Electric Periwinkle / Steel Blue palette.
-- Registers Unicode-capable TrueType fonts (with `Helvetica` fallback) and XML-escapes all user input safely.
-- Flows arbitrarily long verbatim original requests cleanly across multiple pages with repeating table headers, page numbers (`Page X of Y`), and a working-document non-legal-contract footer disclaimer.
-
----
-
-## Local Installation & Setup
+## Local Setup & Run Instructions
 
 ### Prerequisites
-- Python 3.11+ (tested on Python 3.13.2)
-- Node.js 20+ and npm (tested on Node 24.14.0, npm 11.9.0)
+- Python 3.11+
+- Node.js 20+ and npm
 
 ### 1. Backend Setup
 ```bash
-cd BriefReady/backend
+cd backend
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
 ```
-Edit `BriefReady/backend/.env` and set your `GEMINI_API_KEY` (leave it blank to run in deterministic Fallback Mode).
+Edit `backend/.env` and set:
+- `SESSION_SECRET` (required — any long random string, e.g. `openssl rand -hex 32`)
+- `GEMINI_API_KEY` (optional — leave blank to run in deterministic Fallback Mode)
+- `DEMO_EMAIL` / `DEMO_PASSWORD` (optional — seeds an examiner demo account with 3 sample analyses on startup)
 
 ### 2. Frontend Setup
 ```bash
-cd BriefReady/frontend
+cd frontend
 npm install
 cp .env.example .env
 ```
-Keep `VITE_API_BASE_URL=` empty for local development so Vite proxies `/api/*` directly to `http://127.0.0.1:8000`.
 
----
+### 3. Run Locally
 
-## Running the Application Locally
-
-### Option A: Single Localhost Link (Recommended — Unified App)
-Build the React frontend and serve both the UI and FastAPI API from one URL (`http://localhost:8000`):
+#### Option A: Single Localhost URL (Recommended)
+Builds the React app and serves both the UI and API from `http://localhost:8000`:
 ```bash
-cd BriefReady
 ./start.sh
 ```
-Open **`http://localhost:8000`** in your browser. Both the React workspace (`/`) and FastAPI endpoints (`/api/analyze`, `/api/export-pdf`, `/api/health`) run together on port `8000`.
 
-### Option B: Separate Dev Servers (Hot Reload)
-
-#### Start the Backend (Terminal 1)
+#### Option B: Separate Dev Servers (Hot Reload)
+Terminal 1 (Backend on `:8000`):
 ```bash
-cd BriefReady/backend
+cd backend
 source .venv/bin/activate
 uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
-API health check: `http://127.0.0.1:8000/api/health`
-
-#### Start the Frontend (Terminal 2)
+Terminal 2 (Frontend on `:5173`, proxies `/api/*` to `:8000`):
 ```bash
-cd BriefReady/frontend
+cd frontend
 npm run dev
 ```
-Open `http://localhost:5173` in your browser.
 
 ---
 
 ## Running Tests
 
-### Backend Tests (Pytest — 21 tests)
+### Backend Tests (36 tests)
 ```bash
-cd BriefReady/backend
+cd backend
 source .venv/bin/activate
 PYTHONPATH=. pytest -v tests
 ```
 
-### Frontend Tests (Vitest — 9 tests)
+### Frontend Tests (11 tests) & Production Build
 ```bash
-cd BriefReady/frontend
+cd frontend
 npm test
-```
-
-### Frontend Production Build Check
-```bash
-cd BriefReady/frontend
 npm run build
 ```
 
 ---
 
-## Deployment Readiness
+## Deployment
 
-BriefReady is configured for public deployment with zero hardcoded local paths and zero login requirements:
+BriefReady is packaged for **single-origin production deployment** (FastAPI serves both the compiled React SPA and `/api/*` from one domain, so `HttpOnly; SameSite=Lax` session cookies work cleanly without cross-site cookie issues).
 
-- **Backend (Render / Railway / Fly.io)**:
-  - Use the included `render.yaml` blueprint (or deploy `BriefReady/backend` with start command `uvicorn app.main:app --host 0.0.0.0 --port $PORT`).
-  - Set environment variables on the host:
-    - `GEMINI_API_KEY=<your-google-gemini-api-key>` (server-side secret only)
-    - `GEMINI_MODEL=gemini-3.5-flash-lite`
-    - `ALLOWED_ORIGINS=https://your-frontend-domain.vercel.app`
-- **Frontend (Vercel / Netlify / Cloudflare Pages)**:
-  - Deploy `BriefReady/frontend` (includes `vercel.json`).
-  - Set build environment variable:
-    - `VITE_API_BASE_URL=https://your-backend-domain.onrender.com`
-  - Ensure `ALLOWED_ORIGINS` on the backend includes your deployed frontend origin so `/api/analyze` and `/api/export-pdf` (with `Content-Disposition` exposed) work seamlessly across origins.
+### Option 1: Docker (Any Cloud Host — Render, Railway, Fly.io, Cloud Run)
+```bash
+docker build -t briefready .
+docker run -p 8000:8000 \
+  -e SESSION_SECRET="$(openssl rand -hex 32)" \
+  -e GEMINI_API_KEY="your-gemini-api-key" \
+  -v briefready_data:/app/data \
+  briefready
+```
+Open `http://localhost:8000` (health check at `/api/health`).
 
----
+### Option 2: Render (One-Click Blueprint)
+1. Push this repository to GitHub.
+2. In Render, choose **New → Blueprint** and select this repository (`render.yaml` is auto-detected).
+3. Provide `GEMINI_API_KEY` (and optionally `DEMO_EMAIL` / `DEMO_PASSWORD`); Render auto-generates `SESSION_SECRET` and builds the `Dockerfile`.
 
-## Current Limitations (Round 2 Scope)
-
-- **Session-only state**: Per Round 2 boundaries, there is no database persistence or user authentication; refreshing or resetting clears the active brief.
-- **Manual client clarification**: Clarification Links, public client mini-forms, and Slack/email integrations are intentionally deferred to Round 3.
-- **Fallback semantics**: Deterministic fallback catches common patterns reliably, but live semantic reasoning requires configuring a valid `GEMINI_API_KEY` on the backend.
-
+### Option 3: Split Frontend (Vercel) + Backend (Render/Railway)
+- Deploy `frontend/` to Vercel (uses `frontend/vercel.json`) with `VITE_API_BASE_URL=https://your-backend-url`.
+- Set `ALLOWED_ORIGINS=https://your-vercel-domain` on the backend.

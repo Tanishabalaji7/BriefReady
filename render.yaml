@@ -1,10 +1,9 @@
+# One-click unified Full-Stack deployment blueprint for Render (Frontend + FastAPI + SQLite)
 services:
   - type: web
-    name: briefready-api
-    runtime: python
-    rootDir: backend
-    buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    name: briefready
+    runtime: docker
+    dockerfilePath: ./Dockerfile
     healthCheckPath: /api/health
     envVars:
       - key: GEMINI_API_KEY
@@ -13,12 +12,15 @@ services:
         value: gemini-3.5-flash-lite
       - key: GEMINI_TIMEOUT_SECONDS
         value: "25"
-      - key: ALLOWED_ORIGINS
-        sync: false
       - key: MAX_INPUT_LENGTH
         value: "50000"
       - key: LOG_LEVEL
         value: INFO
       - key: SESSION_SECRET
         generateValue: true
-
+      - key: BRIEFREADY_DB_PATH
+        value: /app/data/briefready.db
+      - key: DEMO_EMAIL
+        sync: false
+      - key: DEMO_PASSWORD
+        sync: false
