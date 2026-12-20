@@ -29,7 +29,7 @@ import re
 from dataclasses import dataclass
 from typing import Iterable, Optional
 
-_QUOTE_TRANSLATION: dict[str, str] = {
+_CHAR_TRANSLATION: dict[str, str] = {
     "\u2018": "'",  # left single quotation mark
     "\u2019": "'",  # right single quotation mark
     "\u201a": "'",  # single low-9 quotation mark
@@ -41,7 +41,25 @@ _QUOTE_TRANSLATION: dict[str, str] = {
     "\u201e": '"',  # double low-9 quotation mark
     "\u201f": '"',  # double high-reversed-9 quotation mark
     "\u2033": '"',  # double prime
+    "\u2010": "-",  # Unicode hyphen
+    "\u2011": "-",  # non-breaking hyphen
+    "\u2012": "-",  # figure dash
+    "\u2013": "-",  # en dash
+    "\u2014": "-",  # em dash
+    "\u2015": "-",  # horizontal bar
+    "\u2212": "-",  # minus sign
 }
+
+_ZERO_WIDTH_CHARS: frozenset[str] = frozenset({
+    "\u200b",  # zero-width space
+    "\u200c",  # zero-width non-joiner
+    "\u200d",  # zero-width joiner
+    "\ufeff",  # byte order mark / zero-width no-break space
+    "\u00ad",  # soft hyphen
+})
+
+_OUTER_QUOTES = "\"'“”‘’`"
+_TRAILING_PUNCT = ".,;:!?"
 
 _STOP_WORDS = {
     "the", "and", "for", "that", "this", "with", "from", "have", "should",
@@ -63,32 +81,56 @@ class NormalizedSource:
     original: str
     normalized: str
     index_map: tuple[int, ...]
+    end_map: tuple[int, ...] = ()
 
 
 def normalize_with_index_map(text: str) -> NormalizedSource:
-    """Normalize text while mapping every normalized character to its original index."""
+    """Normalize text while mapping every normalized character to its exact original span."""
     norm_chars: list[str] = []
     index_map: list[int] = []
+    end_map: list[int] = []
     prev_was_space = False
+    n = len(text)
+    orig_idx = 0
 
-    for orig_idx, ch in enumerate(text):
+    while orig_idx < n:
+        ch = text[orig_idx]
+        if ch in _ZERO_WIDTH_CHARS:
+            orig_idx += 1
+            continue
+
         if ch.isspace():
             if not prev_was_space:
                 norm_chars.append(" ")
                 index_map.append(orig_idx)
+                end_map.append(orig_idx + 1)
                 prev_was_space = True
+            orig_idx += 1
             continue
 
         prev_was_space = False
-        mapped = _QUOTE_TRANSLATION.get(ch, ch).lower()
+
+        # Canonicalize three consecutive ASCII dots ("...") to Unicode ellipsis ("\u2026")
+        # so "..." matches "…" bidirectionally, while a single "." NEVER matches "…".
+        if ch == "." and orig_idx + 2 < n and text[orig_idx + 1] == "." and text[orig_idx + 2] == ".":
+            norm_chars.append("\u2026")
+            index_map.append(orig_idx)
+            end_map.append(orig_idx + 3)
+            orig_idx += 3
+            continue
+
+        mapped = _CHAR_TRANSLATION.get(ch, ch).lower()
         for out_ch in mapped:
             norm_chars.append(out_ch)
             index_map.append(orig_idx)
+            end_map.append(orig_idx + 1)
+        orig_idx += 1
 
     return NormalizedSource(
         original=text,
         normalized="".join(norm_chars),
         index_map=tuple(index_map),
+        end_map=tuple(end_map),
     )
 
 
@@ -133,7 +175,11 @@ def find_all_evidence_spans(
             break
         match_end = match_start + phrase_len
         orig_start = source.index_map[match_start]
-        orig_end = source.index_map[match_end - 1] + 1
+        orig_end = (
+            source.end_map[match_end - 1]
+            if source.end_map
+            else source.index_map[match_end - 1] + 1
+        )
 
         if 0 <= orig_start < orig_end <= len(source.original):
             span = (orig_start, orig_end)
@@ -162,6 +208,47 @@ def match_evidence_span(
 
     source = normalized_source or normalize_with_index_map(original_text)
     candidates = find_all_evidence_spans(source, evidence_phrase)
+
+    # Conservative secondary variants (never fuzzy-editing or inventing words):
+    # only strip outer wrapping quotes, minor trailing punctuation, or Oxford comma drift
+    # if the exact normalized phrase did not match directly.
+    if not candidates:
+        stripped = evidence_phrase.strip()
+        variants: list[str] = []
+
+        unquoted = stripped.strip(_OUTER_QUOTES).strip()
+        if unquoted and unquoted != stripped:
+            variants.append(unquoted)
+
+        no_trailing = unquoted.rstrip(_TRAILING_PUNCT).strip()
+        if no_trailing and no_trailing not in (stripped, unquoted):
+            variants.append(no_trailing)
+
+        # Handle Oxford comma drift (e.g. "modern, clean, and professional" vs "modern, clean and professional")
+        for base in list(dict.fromkeys([stripped, unquoted, no_trailing])):
+            if not base:
+                continue
+            no_oxford = re.sub(r",\s+(and|or)\b", r" \1", base, flags=re.IGNORECASE)
+            if no_oxford != base:
+                variants.append(no_oxford)
+            with_oxford = re.sub(r"(?<!,)\s+(and|or)\b", r", \1", base, flags=re.IGNORECASE)
+            if with_oxford != base:
+                variants.append(with_oxford)
+
+        ends_with_single_dot = unquoted.endswith(".") and not unquoted.endswith("...")
+        for variant in dict.fromkeys(variants):
+            found = find_all_evidence_spans(source, variant)
+            if found and ends_with_single_dot and variant == no_trailing:
+                # A single trailing period must never match text immediately followed by a Unicode ellipsis
+                found = [
+                    (s, e)
+                    for (s, e) in found
+                    if not (e < len(source.original) and source.original[e] == "\u2026")
+                ]
+            if found:
+                candidates = found
+                break
+
     if not candidates:
         return None
 

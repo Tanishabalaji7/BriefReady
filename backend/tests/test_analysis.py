@@ -613,3 +613,551 @@ def test_priority_order_budget_then_scope_then_pending_then_hosting_domain_and_c
         assert not q.reason.lower().startswith("identifies the")
         assert not q.reason.lower().startswith("clarifies the visual")
 
+
+def test_indian_currency_formats_recognized_and_non_budget_prices_ignored():
+    from app.utils.budget_detector import find_conflicting_budgets, has_explicit_budget
+
+    budget_inputs = [
+        "Our budget is ₹50,000 for this website.",
+        "We have INR 75,000 allocated.",
+        "Maximum spend is Rs. 40,000.",
+        "Target budget is Rs 1.5 lakh.",
+        "Around ₹25k for the site.",
+        "We can spend 50k INR total.",
+        "Budget range is ₹30,000–₹50,000.",
+        "Project cost cap is ₹1,50,000.",
+        "Enterprise rebuild budget is ₹1.2 crore.",
+    ]
+    for sample in budget_inputs:
+        assert has_explicit_budget(sample) is True, f"Failed to detect budget in: {sample}"
+        res = run_analysis_pipeline(sample, _make_settings(api_key=""))
+        assert not any(
+            "budget" in m.decision.lower() for m in res.missing
+        ), f"False Missing budget injected for: {sample}"
+
+    # Single range or equivalent restatement must NOT trigger conflict
+    assert find_conflicting_budgets("Our budget is ₹30,000–₹50,000.") == []
+    assert find_conflicting_budgets("Budget is ₹50,000. Yes, 50k INR total.") == []
+
+    # Non-budget product / class pricing must NOT suppress Missing project budget
+    non_budget = "I run a yoga studio and need a website. We charge ₹500 per class and ₹2,000 per month membership."
+    assert has_explicit_budget(non_budget) is False
+    res_nb = run_analysis_pipeline(non_budget, _make_settings(api_key=""))
+    assert any("budget" in m.decision.lower() for m in res_nb.missing)
+
+
+def test_conflicting_inr_budgets_detected_with_single_consolidated_question():
+    text = (
+        "Client: We need a website for our studio. Our budget is Rs. 1.5 lakh.\n"
+        "Partner: Actually, let's cap the budget at ₹75,000."
+    )
+    res = run_analysis_pipeline(text, _make_settings(api_key=""))
+    budget_contras = [u for u in res.unclear if u.ambiguity_tag == "Contradiction"]
+    assert len(budget_contras) == 2
+    assert {text[u.start : u.end] for u in budget_contras} == {"Rs. 1.5 lakh", "₹75,000"}
+
+    # Exactly ONE consolidated P1 contradiction question covering both U# IDs
+    contra_qs = [q for q in res.questions if q.category == "Contradiction"]
+    assert len(contra_qs) == 1
+    assert contra_qs[0].priority == 1
+    assert set(contra_qs[0].related_item_ids) == {u.id for u in budget_contras}
+    # Budget was stated (albeit conflicting), so no duplicate Missing budget item
+    assert not any("budget" in m.decision.lower() for m in res.missing)
+
+
+def test_confirmed_website_deliverables_not_suppressed_by_subjective_modifiers():
+    cases = [
+        ("I need a new website.", False),
+        ("I need a modern website.", True),
+        ("We need a professional website.", True),
+        ("Build a website for our yoga studio.", False),
+    ]
+    for text, expect_subjective in cases:
+        res = run_analysis_pipeline(text, _make_settings(api_key=""))
+        assert len(res.confirmed) >= 1, f"Missing confirmed deliverable for: {text}"
+        assert any("website" in c.requirement.lower() for c in res.confirmed)
+        for c in res.confirmed:
+            assert c.approved is False
+            assert text[c.start : c.end] == c.evidence_phrase
+        if expect_subjective:
+            assert any(u.ambiguity_tag == "Subjective Adjective" for u in res.unclear)
+
+
+def test_yoga_studio_no_assumed_booking_or_payment_and_no_duplicate_design_questions():
+    yoga_text = (
+        "I run a small yoga studio and need a new website. "
+        "It should look modern, clean and professional. Please get it done ASAP."
+    )
+    res = run_analysis_pipeline(yoga_text, _make_settings(api_key=""))
+
+    # Confirmed: high-level website deliverable, zero unsupported features
+    assert len(res.confirmed) == 1
+    assert "website" in res.confirmed[0].requirement.lower()
+    assert yoga_text[res.confirmed[0].start : res.confirmed[0].end] == res.confirmed[0].evidence_phrase
+
+    # Unclear: grouped subjective adjectives + ASAP deadline
+    tags = {u.ambiguity_tag for u in res.unclear}
+    assert "Subjective Adjective" in tags
+    assert "Missing Metric" in tags
+    assert any(u.evidence_phrase == "ASAP" for u in res.unclear)
+    assert any("modern, clean and professional" == u.evidence_phrase for u in res.unclear)
+
+    # Missing: neutral decisions only — NO assumed booking, payments, or class schedules
+    missing_decisions = " | ".join(m.decision.lower() for m in res.missing)
+    assert "booking" not in missing_decisions
+    assert "payment" not in missing_decisions
+    assert "schedule" not in missing_decisions
+    assert any("page" in m.decision.lower() for m in res.missing)
+    assert any("functionality" in m.decision.lower() for m in res.missing)
+
+    # Only ONE visual/design question total (no 3x/4x duplication)
+    design_qs = [
+        q
+        for q in res.questions
+        if any(k in q.question.lower() for k in ("reference", "brand", "modern", "clean", "professional", "logo"))
+    ]
+    assert len(design_qs) == 1
+    assert [q.priority for q in res.questions] == list(range(1, len(res.questions) + 1))
+
+
+def test_grouped_subjective_adjectives_and_design_missing_consolidate_to_one_question():
+    text = "I need a website. It should be modern, clean, and professional."
+    raw = RawAnalysisOutput(
+        confirmed=[RawConfirmedItem(id="C1", requirement="Website", evidence_phrase="website")],
+        unclear=[
+            RawUnclearItem(id="U1", requirement="Modern look", evidence_phrase="modern", ambiguity_tag="Subjective Adjective", explanation="Subjective."),
+            RawUnclearItem(id="U2", requirement="Clean look", evidence_phrase="clean", ambiguity_tag="Subjective Adjective", explanation="Subjective."),
+            RawUnclearItem(id="U3", requirement="Professional look", evidence_phrase="professional", ambiguity_tag="Subjective Adjective", explanation="Subjective."),
+        ],
+        missing=[
+            RawMissingItem(id="M1", decision="Design direction", why_it_matters="Determines visual design hours."),
+        ],
+        questions=[],
+    )
+    res = verify_and_normalize_analysis(text, raw, analysis_mode="gemini")
+    design_qs = [
+        q
+        for q in res.questions
+        if q.category == "Subjective Adjective" or "brand" in q.question.lower() or "logo" in q.question.lower()
+    ]
+    assert len(design_qs) == 1
+    covered = set(design_qs[0].related_item_ids)
+    assert {"U1", "U2", "U3"}.issubset(covered)
+
+
+def test_single_question_for_paired_contradictions_in_deadline_and_tech():
+    text = (
+        "Our budget is ₹25,000. The website should be ready within 10 days. "
+        "Actually, we may need 30 days."
+    )
+    res = run_analysis_pipeline(text, _make_settings(api_key=""))
+    contra_items = [u for u in res.unclear if u.ambiguity_tag == "Contradiction"]
+    assert len(contra_items) == 2
+    contra_qs = [q for q in res.questions if q.category == "Contradiction"]
+    assert len(contra_qs) == 1
+    assert contra_qs[0].priority == 1
+    assert set(contra_qs[0].related_item_ids) == {u.id for u in contra_items}
+    assert not any("budget" in m.decision.lower() for m in res.missing)
+
+
+def test_compound_missing_phrases_protected_and_copywriting_classified_correctly():
+    from app.services.analysis_pipeline import _canonical_missing_group, _split_combined_decision
+
+    assert _split_combined_decision("Terms and conditions page") == ["Terms and conditions page"]
+    assert _split_combined_decision("Content and photo ownership") == ["Content and photo ownership"]
+    assert _split_combined_decision("iOS and Android support") == ["iOS and Android support"]
+    assert _split_combined_decision("Search and filter functionality") == ["Search and filter functionality"]
+
+    # Genuine independent list still splits cleanly
+    assert _split_combined_decision("Hosting and domain") == ["Hosting", "Domain"]
+    assert len(_split_combined_decision("Class schedules, booking systems, or payment processing needs")) == 3
+
+    # Landing page copywriting maps to content_ownership, NOT required pages
+    assert _canonical_missing_group("Landing page copywriting") == ("content_ownership", "Content ownership")
+    assert _canonical_missing_group("Homepage hero photography") == ("content_ownership", "Content ownership")
+
+    # Non-web project must not inject Website hosting / Domain name and DNS
+    non_web = "We need a Python CLI script to parse CSV invoices. Budget is ₹15,000."
+    res_nw = run_analysis_pipeline(non_web, _make_settings(api_key=""))
+    assert not any("hosting" in m.decision.lower() or "domain" in m.decision.lower() for m in res_nw.missing)
+
+
+def test_multi_message_repeated_phrases_and_tech_contradiction():
+    text = (
+        "Alice: We need a website built in React.\n"
+        "Bob: Actually, let's build the website in WordPress instead.\n"
+        "Alice: Make sure it is 4 pages.\n"
+        "Bob: Wait, we need 10 pages for all services."
+    )
+    res = run_analysis_pipeline(text, _make_settings(api_key=""))
+    contra_qs = [q for q in res.questions if q.category == "Contradiction"]
+    assert len(contra_qs) == 2
+    assert any("react" in q.question.lower() and "wordpress" in q.question.lower() for q in contra_qs)
+    assert any("4 pages" in q.question.lower() and "10 pages" in q.question.lower() for q in contra_qs)
+    # Every contradiction highlight slices exact original text
+    for u in res.unclear:
+        assert text[u.start : u.end] == u.evidence_phrase
+
+
+def test_gemini_structured_output_config_and_retry_behavior():
+    from google.genai import errors as genai_errors
+    from app.services.gemini_analyzer import MAX_OUTPUT_TOKENS, analyze_with_gemini
+
+    valid_payload = {
+        "confirmed": [{"id": "C1", "requirement": "Build website", "evidence_phrase": "new website"}],
+        "unclear": [],
+        "missing": [],
+        "questions": [],
+    }
+
+    # 1. Verify structured response config + retry success after 1 malformed JSON response
+    fake_client = MagicMock()
+    fake_client.models.generate_content.side_effect = [
+        SimpleNamespace(text="{ malformed json"),
+        SimpleNamespace(text=json.dumps(valid_payload)),
+    ]
+    with patch("app.services.gemini_analyzer.genai.Client", return_value=fake_client):
+        res = run_analysis_pipeline("I need a new website.", _make_settings(api_key="test-key"))
+
+    assert res.analysis_mode == "gemini"
+    assert fake_client.models.generate_content.call_count == 2
+    call_kwargs = fake_client.models.generate_content.call_args_list[0].kwargs
+    cfg = call_kwargs["config"]
+    assert cfg.response_mime_type == "application/json"
+    assert cfg.response_schema is RawAnalysisOutput
+    assert cfg.max_output_tokens == MAX_OUTPUT_TOKENS
+    assert cfg.temperature == 0.1
+
+    # 2. Verify retry exhaustion falls back cleanly after exactly 2 attempts (1 initial + 1 retry)
+    fake_fail = MagicMock()
+    fake_fail.models.generate_content.side_effect = RuntimeError("Temporary 503 outage")
+    with patch("app.services.gemini_analyzer.genai.Client", return_value=fake_fail), patch(
+        "app.services.gemini_analyzer.time.sleep"
+    ):
+        res_fb = run_analysis_pipeline("I need a new website.", _make_settings(api_key="test-key"))
+    assert res_fb.analysis_mode == "fallback"
+    assert fake_fail.models.generate_content.call_count == 2
+
+    # 3. Verify permanent HTTP 401/403/404 errors are NOT retried (fail fast in 1 attempt)
+    perm_exc = genai_errors.ClientError(401, {"error": {"message": "Invalid API key", "status": "UNAUTHENTICATED"}})
+    fake_perm = MagicMock()
+    fake_perm.models.generate_content.side_effect = perm_exc
+    with patch("app.services.gemini_analyzer.genai.Client", return_value=fake_perm):
+        res_perm = run_analysis_pipeline("I need a new website.", _make_settings(api_key="bad-key"))
+    assert res_perm.analysis_mode == "fallback"
+    assert fake_perm.models.generate_content.call_count == 1
+
+
+def test_dropped_raw_ids_never_collide_with_renumbered_survivors():
+    # Case 1: Dropped M1 (explicit INR budget) + surviving M2 renumbered to M1
+    raw_m = RawAnalysisOutput(
+        confirmed=[RawConfirmedItem(id="C1", requirement="Budget ₹50,000", evidence_phrase="₹50,000")],
+        unclear=[],
+        missing=[
+            RawMissingItem(id="M1", decision="Project budget", why_it_matters="Determines scope."),
+            RawMissingItem(id="M2", decision="Required website pages", why_it_matters="Page count sets effort."),
+        ],
+        questions=[
+            RawQuestionItem(
+                id="Q1",
+                question="What is your target budget?",
+                related_item_id="M1",
+                priority=1,
+                reason="Budget determines feasible scope.",
+                category="Missing Decision",
+            ),
+            RawQuestionItem(
+                id="Q2",
+                question="Which exact pages do you need at launch?",
+                related_item_id="M2",
+                priority=2,
+                reason="Page count changes layout and QA hours.",
+                category="Missing Decision",
+            ),
+        ],
+    )
+    res_m = verify_and_normalize_analysis("Our budget is ₹50,000 for a website.", raw_m, analysis_mode="gemini")
+    assert [(m.id, m.decision) for m in res_m.missing] == [("M1", "Required website pages")]
+    assert len(res_m.questions) == 1
+    assert res_m.questions[0].related_item_id == "M1"
+    assert res_m.questions[0].related_item_ids == ["M1"]
+    assert "pages" in res_m.questions[0].question.lower()
+
+    # Case 2: Dropped U1 (hallucinated) + surviving U2 renumbered to U1
+    raw_u = RawAnalysisOutput(
+        confirmed=[],
+        unclear=[
+            RawUnclearItem(
+                id="U1",
+                requirement="Hallucinated feature",
+                evidence_phrase="nonexistent phrase",
+                ambiguity_tag="Subjective Adjective",
+                explanation="Fake.",
+            ),
+            RawUnclearItem(
+                id="U2",
+                requirement="Modern visual style",
+                evidence_phrase="modern",
+                ambiguity_tag="Subjective Adjective",
+                explanation="Subjective taste.",
+            ),
+        ],
+        missing=[],
+        questions=[
+            RawQuestionItem(
+                id="Q1",
+                question="Hallucinated question about U1?",
+                related_item_id="U1",
+                priority=1,
+                reason="Fake reason causing rework.",
+                category="Subjective Adjective",
+            ),
+            RawQuestionItem(
+                id="Q2",
+                question="Can you share 2 reference sites matching your modern style?",
+                related_item_id="U2",
+                priority=2,
+                reason="Without visual references, design risks unpaid rework.",
+                category="Subjective Adjective",
+            ),
+        ],
+    )
+    res_u = verify_and_normalize_analysis("Make it modern. Our budget is ₹50,000.", raw_u, analysis_mode="gemini")
+    assert [(u.id, u.evidence_phrase) for u in res_u.unclear] == [("U1", "modern")]
+    assert len(res_u.questions) == 1
+    assert res_u.questions[0].related_item_id == "U1"
+    assert "modern" in res_u.questions[0].question.lower()
+
+    # Case 3: Dropped C1 + surviving C2 renumbered to C1, plus consolidated multi-item question filtering
+    raw_c = RawAnalysisOutput(
+        confirmed=[
+            RawConfirmedItem(id="C1", requirement="Fake item", evidence_phrase="does not exist"),
+            RawConfirmedItem(id="C2", requirement="Build website", evidence_phrase="website"),
+        ],
+        unclear=[
+            RawUnclearItem(
+                id="U1",
+                requirement="Fake conflict side",
+                evidence_phrase="invented date",
+                ambiguity_tag="Contradiction",
+                explanation="Fake.",
+            ),
+            RawUnclearItem(
+                id="U2",
+                requirement="Real ASAP deadline",
+                evidence_phrase="ASAP",
+                ambiguity_tag="Missing Metric",
+                explanation="No date.",
+            ),
+        ],
+        missing=[],
+        questions=[
+            RawQuestionItem(
+                id="Q1",
+                question="Orphan question for dropped C1?",
+                related_item_id="C1",
+                priority=2,
+                reason="Should be dropped.",
+                category="Clarification",
+            ),
+            RawQuestionItem(
+                id="Q2",
+                question="What exact calendar date do you need delivery by?",
+                related_item_id="U1",
+                related_item_ids=["U1", "U2", "M99"],
+                priority=1,
+                reason="Without a concrete date, milestone scheduling fails.",
+                category="Missing Metric",
+            ),
+        ],
+    )
+    res_c = verify_and_normalize_analysis(
+        "Need a website ASAP. Our budget is ₹50,000.", raw_c, analysis_mode="gemini"
+    )
+    assert [(c.id, c.evidence_phrase) for c in res_c.confirmed] == [("C1", "website")]
+    assert [(u.id, u.evidence_phrase) for u in res_c.unclear] == [("U1", "ASAP")]
+    valid_ids = {c.id for c in res_c.confirmed} | {u.id for u in res_c.unclear} | {m.id for m in res_c.missing}
+    assert len(res_c.questions) == 1
+    assert res_c.questions[0].related_item_id == "U1"
+    assert res_c.questions[0].related_item_ids == ["U1"]
+    for q in res_c.questions:
+        assert all(rid in valid_ids for rid in q.related_item_ids)
+
+
+def test_budget_detector_rejects_all_non_budget_pricing_and_keeps_genuine_budgets():
+    from app.utils.budget_detector import (
+        find_budget_mentions,
+        find_conflicting_budgets,
+        has_explicit_budget,
+    )
+
+    non_budget_examples = [
+        "We offer a ₹500 gift card on the website.",
+        "Free shipping on orders above ₹999.",
+        "Customers get ₹100 cashback.",
+        "Minimum order value is ₹250.",
+        "Show product prices like ₹1,200.",
+        "Users can tip ₹50 or ₹100.",
+        "Apply a ₹200 discount coupon at checkout.",
+        "Members can redeem a ₹300 voucher.",
+        "Visitors can donate ₹500 to our shelter.",
+        "Patients pay ₹500 per class.",
+        "Customers pay ₹1,500 monthly subscription.",
+        "We want to show a ₹10,000 prize on the homepage.",
+    ]
+    for sample in non_budget_examples:
+        assert has_explicit_budget(sample) is False, f"Falsely flagged non-budget as budget: {sample}"
+        assert find_conflicting_budgets(sample) == []
+
+    # Standalone short budget-only messages remain supported
+    for short_budget in ("₹50,000", "Around ₹25k", "INR 75,000", "Rs. 40,000 total"):
+        assert has_explicit_budget(short_budget) is True, f"Failed standalone budget: {short_budget}"
+
+    # Mixed message: genuine project budget + unrelated product/gift-card/per-class pricing
+    mixed = (
+        "Our budget is ₹50,000 and we offer a ₹500 gift card on the website. "
+        "Free shipping on orders above ₹999. Patients pay ₹300 per class."
+    )
+    mentions = find_budget_mentions(mixed)
+    assert [m.phrase for m in mentions] == ["₹50,000"]
+    assert find_conflicting_budgets(mixed) == []
+    res_mixed = run_analysis_pipeline(mixed, _make_settings(api_key=""))
+    assert not any("budget" in m.decision.lower() for m in res_mixed.missing)
+
+
+def test_gemini_invalid_response_parsed_dict_triggers_schema_retry_and_fallback():
+    invalid_parsed = {
+        "confirmed": [],
+        "unclear": [
+            {
+                "id": "U1",
+                "requirement": "Bad tag",
+                "evidence_phrase": "modern",
+                "ambiguity_tag": "Not A Valid Tag",
+                "explanation": "Should fail RawAnalysisOutput validation.",
+            }
+        ],
+        "missing": [],
+        "questions": [],
+    }
+    valid_parsed = {
+        "confirmed": [{"id": "C1", "requirement": "Build website", "evidence_phrase": "website"}],
+        "unclear": [],
+        "missing": [],
+        "questions": [],
+    }
+
+    # 1. Invalid response.parsed dict triggers schema-correction retry and succeeds on attempt 2
+    fake_retry_ok = MagicMock()
+    fake_retry_ok.models.generate_content.side_effect = [
+        SimpleNamespace(parsed=invalid_parsed, text=None),
+        SimpleNamespace(parsed=valid_parsed, text=None),
+    ]
+    with patch("app.services.gemini_analyzer.genai.Client", return_value=fake_retry_ok):
+        res_ok = run_analysis_pipeline("I need a website.", _make_settings(api_key="test-key"))
+    assert res_ok.analysis_mode == "gemini"
+    assert fake_retry_ok.models.generate_content.call_count == 2
+    second_prompt = fake_retry_ok.models.generate_content.call_args_list[1].kwargs["contents"]
+    assert "IMPORTANT CORRECTION REQUIRED" in second_prompt
+
+    # 2. Retry exhaustion on 2 invalid parsed dicts falls back cleanly
+    fake_retry_fail = MagicMock()
+    fake_retry_fail.models.generate_content.side_effect = [
+        SimpleNamespace(parsed=invalid_parsed, text=None),
+        SimpleNamespace(parsed=invalid_parsed, text=None),
+    ]
+    with patch("app.services.gemini_analyzer.genai.Client", return_value=fake_retry_fail):
+        res_fb = run_analysis_pipeline("I need a website.", _make_settings(api_key="test-key"))
+    assert res_fb.analysis_mode == "fallback"
+    assert fake_retry_fail.models.generate_content.call_count == 2
+
+
+def test_fallback_does_not_fabricate_confirmed_website_for_existing_or_negated_sites():
+    no_website_build_cases = [
+        "We already have a website and want to improve speed.",
+        "Our old website is slow and ugly.",
+        "We don't need a new website.",
+    ]
+    for text in no_website_build_cases:
+        res = run_analysis_pipeline(text, _make_settings(api_key=""))
+        assert not any(
+            "website" in c.requirement.lower() for c in res.confirmed
+        ), f"Fabricated website deliverable for: {text} -> {res.confirmed}"
+
+    # Negated website + requested mobile app -> confirms mobile app ONLY
+    neg_text = "We do not need a website, we need a mobile app."
+    res_neg = run_analysis_pipeline(neg_text, _make_settings(api_key=""))
+    assert not any("website" in c.requirement.lower() for c in res_neg.confirmed)
+    assert any("mobile app" in c.requirement.lower() for c in res_neg.confirmed)
+
+    # Explicit rebuild request DOES confirm website deliverable
+    rebuild_text = "Our old website is slow, please rebuild our website."
+    res_reb = run_analysis_pipeline(rebuild_text, _make_settings(api_key=""))
+    assert any("website" in c.requirement.lower() for c in res_reb.confirmed)
+
+
+def test_date_extraction_preserves_day_numbers_supports_day_first_and_separates_milestones():
+    # 1. Separate milestones must NOT create a false contradiction
+    separate_month_first = "Design mockup ready by June 5. Final website launch on June 20."
+    res_sep_mf = run_analysis_pipeline(separate_month_first, _make_settings(api_key=""))
+    assert not any(u.ambiguity_tag == "Contradiction" for u in res_sep_mf.unclear)
+
+    separate_day_first = (
+        "Please build a 4-page portfolio website in React. "
+        "I'll send the content and photos by 5 January, and the site must go live by 20 January."
+    )
+    res_sep_df = run_analysis_pipeline(separate_day_first, _make_settings(api_key=""))
+    assert not any(u.ambiguity_tag == "Contradiction" for u in res_sep_df.unclear)
+
+    # 2. Same milestone with conflicting month-first dates preserves full day numbers
+    conflict_mf = "We want the site ready by June 5. Actually, final launch is on June 20."
+    res_cmf = run_analysis_pipeline(conflict_mf, _make_settings(api_key=""))
+    contras_mf = [u for u in res_cmf.unclear if u.ambiguity_tag == "Contradiction"]
+    assert len(contras_mf) == 2
+    phrases_mf = [conflict_mf[u.start : u.end] for u in contras_mf]
+    assert any("June 5" in p for p in phrases_mf)
+    assert any("June 20" in p for p in phrases_mf)
+    assert len([q for q in res_cmf.questions if q.category == "Contradiction"]) == 1
+
+    # 3. Same milestone with conflicting day-first dates (5 January vs 20 January)
+    conflict_df = "We need the site ready by 5 January. Actually, let's launch on 20 January."
+    res_cdf = run_analysis_pipeline(conflict_df, _make_settings(api_key=""))
+    contras_df = [u for u in res_cdf.unclear if u.ambiguity_tag == "Contradiction"]
+    assert len(contras_df) == 2
+    phrases_df = [conflict_df[u.start : u.end] for u in contras_df]
+    assert any("5 January" in p for p in phrases_df)
+    assert any("20 January" in p for p in phrases_df)
+    assert len([q for q in res_cdf.questions if q.category == "Contradiction"]) == 1
+
+
+def test_gemini_client_cache_is_bounded_and_hashes_keys():
+    from app.services import gemini_analyzer
+
+    gemini_analyzer.clear_gemini_client_cache()
+    created_clients = []
+
+    class DummyRealClient:
+        def __init__(self, *, api_key, http_options=None):
+            self.api_key = api_key
+            self.http_options = http_options
+            created_clients.append(self)
+
+    with patch.object(gemini_analyzer.genai, "Client", DummyRealClient), patch.object(
+        gemini_analyzer, "_REAL_CLIENT_CLS", DummyRealClient
+    ):
+        c1 = gemini_analyzer._get_or_create_client("secret-key-1", 25.0)
+        c1_again = gemini_analyzer._get_or_create_client("secret-key-1", 25.0)
+        assert c1 is c1_again
+        assert len(created_clients) == 1
+
+        # Insert more than MAX_CLIENT_CACHE_SIZE distinct keys -> bounded eviction
+        for idx in range(2, gemini_analyzer.MAX_CLIENT_CACHE_SIZE + 4):
+            gemini_analyzer._get_or_create_client(f"secret-key-{idx}", 25.0)
+
+        assert len(gemini_analyzer._CLIENT_CACHE) == gemini_analyzer.MAX_CLIENT_CACHE_SIZE
+        # Verify plaintext keys are NEVER stored in cache keys
+        for cache_key in gemini_analyzer._CLIENT_CACHE.keys():
+            assert "secret-key" not in cache_key[0]
+
+    gemini_analyzer.clear_gemini_client_cache()
+

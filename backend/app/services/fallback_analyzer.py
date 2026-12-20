@@ -18,12 +18,20 @@ from app.schemas.analysis import (
     RawQuestionItem,
     RawUnclearItem,
 )
+from app.utils.budget_detector import (
+    find_budget_mentions,
+    find_conflicting_budgets,
+    has_explicit_budget,
+)
 
 # --- Rule catalogs ---
 
 HIDDEN_SCOPE_PATTERNS: list[tuple[re.Pattern[str], str, str, str]] = [
     (
-        re.compile(r"\b(?:simple|basic|quick|easy)?\s*login\s+system\b|\b(?:simple|basic)\s+login\b|\blogin\b", re.IGNORECASE),
+        re.compile(
+            r"\b(?:simple|basic|quick|easy)?\s*login\s+system\b|\b(?:simple|basic)\s+login\b|\blogin\b",
+            re.IGNORECASE,
+        ),
         "User authentication / login capability",
         "A login request often implies registration, password reset, session security, user roles, and account management.",
         "What exact authentication features are needed (e.g., sign-up, password reset, social login, user roles, or admin access)?",
@@ -35,7 +43,7 @@ HIDDEN_SCOPE_PATTERNS: list[tuple[re.Pattern[str], str, str, str]] = [
         "What actions should users be able to perform inside their accounts?",
     ),
     (
-        re.compile(r"\b(?:simple|basic)?\s*(?:payment|payments|checkout|stripe|paypal)\b", re.IGNORECASE),
+        re.compile(r"\b(?:simple|basic)?\s*(?:payment|payments|checkout|stripe|paypal|razorpay)\b", re.IGNORECASE),
         "Payment / checkout integration",
         "Online payments require gateway setup, taxes/shipping rules, receipts, refund workflows, and security compliance.",
         "Which payment provider, currencies, and checkout features (such as taxes, discounts, or invoices) are required?",
@@ -79,7 +87,7 @@ HIDDEN_SCOPE_PATTERNS: list[tuple[re.Pattern[str], str, str, str]] = [
     (
         re.compile(r"\b(?:analytics|reporting\s+dashboard|reports?)\b", re.IGNORECASE),
         "Analytics and reporting",
-        "Reporting can mean a simple Google Analytics tag or custom charts, exports, and scheduled summaries.",
+        "Reporting can mean a simple analytics tag or custom charts, exports, and scheduled summaries.",
         "Do you need standard web analytics tracking or custom in-app reporting dashboards?",
     ),
     (
@@ -90,7 +98,23 @@ HIDDEN_SCOPE_PATTERNS: list[tuple[re.Pattern[str], str, str, str]] = [
     ),
 ]
 
+# Adjacent aesthetic subjective adjectives grouped as ONE clean phrase (e.g. "modern, clean and professional")
+_VISUAL_ADJ_WORD = (
+    r"(?:modern|clean|professional|beautiful|stunning|attractive|gorgeous|"
+    r"polished|elegant|sleek|minimalist)"
+)
+_GROUPED_VISUAL_ADJ_RE = re.compile(
+    rf"\b{_VISUAL_ADJ_WORD}(?:(?:\s*,\s*|\s+and\s+){_VISUAL_ADJ_WORD})+\b",
+    re.IGNORECASE,
+)
+
 SUBJECTIVE_PATTERNS: list[tuple[re.Pattern[str], str, str, str]] = [
+    (
+        _GROUPED_VISUAL_ADJ_RE,
+        "Desired visual style is subjective",
+        "Aesthetic adjectives depend on personal taste and require concrete brand guidelines or visual reference sites.",
+        "Do you have brand guidelines or 2–3 reference websites matching the visual style you want?",
+    ),
     (
         re.compile(r"\bsimple\s+to\s+use\b|\beasy\s+to\s+use\b|\buser-?friendly\b", re.IGNORECASE),
         "Usability should be simple and intuitive",
@@ -107,7 +131,7 @@ SUBJECTIVE_PATTERNS: list[tuple[re.Pattern[str], str, str, str]] = [
         re.compile(r"\bmodern\b", re.IGNORECASE),
         "The design should look modern",
         "'Modern' is subjective and can mean minimalist, bold, editorial, or corporate depending on preference.",
-        "Could you share 2–3 reference websites or brand guidelines that represent the 'modern' style you want?",
+        "Do you have brand guidelines or 2–3 reference websites that represent the 'modern' style you want?",
     ),
     (
         re.compile(r"\bbeautiful\b|\bstunning\b|\battractive\b|\bgorgeous\b", re.IGNORECASE),
@@ -140,12 +164,12 @@ MISSING_METRIC_PATTERNS: list[tuple[re.Pattern[str], str, str, str]] = [
         re.compile(r"\bASAP\b|\bas\s+soon\s+as\s+possible\b|\burgent(?:ly)?\b|\bright\s+away\b", re.IGNORECASE),
         "Urgent delivery timeline without a specific date",
         "Urgency terms like 'ASAP' do not establish a concrete deadline or milestone schedule.",
-        "What is the exact target launch date and are there interim milestones we need to hit?",
+        "What exact calendar date do you need delivery completed by?",
     ),
     (
-        re.compile(r"\bsoon\b|\bquickly\b|\bfast\s+turnaround\b", re.IGNORECASE),
+        re.compile(r"\bsoon\b|\bquickly\b|\bfast\s+turnaround\b|\bin\s+a\s+rush\b", re.IGNORECASE),
         "Unquantified delivery speed",
-        "Relative timing words ('soon', 'quickly') leave delivery expectations undefined.",
+        "Relative timing phrases ('soon', 'in a rush') leave delivery expectations undefined.",
         "Could you provide a specific target completion date or acceptable timeframe in weeks?",
     ),
     (
@@ -182,23 +206,56 @@ _MONTH_NAMES = (
 _SPECIFIC_DATE_TOKEN_RE = re.compile(
     rf"\b(?:"
     rf"next\s+week|this\s+week|tomorrow|today|next\s+month|end\s+of\s+(?:this\s+|the\s+)?(?:week|month|year)|"
-    rf"in\s+\d+\s+(?:days?|weeks?|months?)|"
+    rf"(?:in|within|after)\s+\d+\s+(?:days?|weeks?|months?)|"
+    rf"\d+\s+(?:days?|weeks?|months?)|"
     rf"Q[1-4](?:\s*20\d{{2}})?|"
+    rf"\d{{1,2}}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:{_MONTH_NAMES})\.?(?:,?\s*20\d{{2}})?|"
     rf"(?:{_MONTH_NAMES})\.?\s+\d{{1,2}}(?:st|nd|rd|th)?(?:,?\s*20\d{{2}})?|"
-    rf"(?:in|by|on)\s+(?:{_MONTH_NAMES})\b|"
+    rf"(?:in|by|on)\s+(?:{_MONTH_NAMES})\.?(?!\s+\d{{1,2}})\b|"
     rf"\d{{4}}-\d{{2}}-\d{{2}}|"
     rf"\d{{1,2}}/\d{{1,2}}(?:/\d{{2,4}})?)\b",
     re.IGNORECASE,
 )
 
 _TIMELINE_CLAUSE_RE = re.compile(
-    r"\b(?:launch(?:\s+date)?|ready|live|deliver(?:ed|y)?|deadline|finish(?:ed)?|done|ship|go\s+live|due|target|date)\b",
+    r"\b(?:launch(?:\s+date)?|ready|live|deliver(?:ed|y)?|deadline|finish(?:ed)?|"
+    r"done|ship|go\s+live|due|target|date|need|take|timeline)\b",
     re.IGNORECASE,
 )
 
-_SENTENCE_SPLIT_RE = re.compile(r"[^.!?\n]+")
+_SENTENCE_SPLIT_RE = re.compile(r"[^.!?\n;]+")
+_SUBCLAUSE_SPLIT_RE = re.compile(r",\s+(?:and|but|while|whereas)\s+", re.IGNORECASE)
 
-_BUDGET_RE = re.compile(r"(?:\$|€|£|USD\s*)\s?\d[\d,]*(?:\.\d{1,2})?(?:\s?[kK])?")
+_CLIENT_ASSET_MILESTONE_RE = re.compile(
+    r"\b(?:send|provide|share|supply|email|forward)\s+(?:the\s+|our\s+|my\s+|all\s+)?"
+    r"(?:content|copy|text|photos?|images?|assets?|logo|brand(?:ing)?|materials?)\b",
+    re.IGNORECASE,
+)
+_DESIGN_MILESTONE_RE = re.compile(
+    r"\b(?:mockup|mockups|wireframe|wireframes|prototype|design\s+(?:draft|review|phase|sign-?off)|figma)\b",
+    re.IGNORECASE,
+)
+_STAGING_MILESTONE_RE = re.compile(
+    r"\b(?:beta|staging|test(?:ing)?|qa|soft\s+launch|preview|demo\s+version)\b",
+    re.IGNORECASE,
+)
+
+
+def _date_milestone_bucket(clause: str) -> str:
+    """Classify a date clause by milestone type so distinct milestones do not collide as contradictions."""
+    if _CLIENT_ASSET_MILESTONE_RE.search(clause):
+        return "client_assets"
+    if _DESIGN_MILESTONE_RE.search(clause):
+        return "design_milestone"
+    if _STAGING_MILESTONE_RE.search(clause):
+        return "staging_milestone"
+    return "launch_delivery"
+
+_WEB_PROJECT_RE = re.compile(
+    r"\b(?:website|web\s+app|web\s+application|site|landing\s+page|online\s+store|"
+    r"e-?commerce|portfolio|portal|webpage|homepage)\b",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -208,121 +265,191 @@ class _SpanRecord:
     phrase: str
 
 
+@dataclass
+class _ContradictionGroup:
+    items: list[tuple[int, int, str, str, str]]  # (start, end, phrase, req, explanation)
+    question: str
+    reason: str
+
+
 def _overlaps_any(start: int, end: int, spans: list[tuple[int, int]]) -> bool:
-    for s, e in spans:
-        if start < e and end > s:
-            return True
-    return False
+    return any(start < e and end > s for s, e in spans)
 
 
 def _clean_phrase(raw: str) -> str:
     return raw.strip(" \t\r\n.,;:!?\"'")
 
 
-def _extract_contradictions(text: str) -> list[tuple[str, str, str, str]]:
-    """Return list of (evidence_phrase, requirement, explanation, question) for contradictions."""
-    contradictions: list[tuple[str, str, str, str]] = []
+def _extract_contradiction_groups(text: str) -> list[_ContradictionGroup]:
+    """Return grouped contradiction records so each conflict generates ONE consolidated question."""
+    groups: list[_ContradictionGroup] = []
 
-    # 1. Conflicting dates / deadlines across clauses (always word-boundary clean)
-    date_matches: list[_SpanRecord] = []
-    seen_tokens: set[str] = set()
+    # 1. Conflicting dates / delivery timelines within the SAME milestone bucket
+    dates_by_bucket: dict[str, list[_SpanRecord]] = {}
+    seen_tokens_by_bucket: dict[str, set[str]] = {}
     for sent_match in _SENTENCE_SPLIT_RE.finditer(text):
         raw_sentence = sent_match.group(0)
         sent_offset = sent_match.start()
-        # Strip leading speaker prefix like "Client:" or "Alex:"
         speaker_m = re.match(r"^\s*[A-Za-z][A-Za-z0-9 _.-]{0,20}:\s*", raw_sentence)
-        clause = raw_sentence[speaker_m.end():] if speaker_m else raw_sentence
-        clause_offset = sent_offset + (speaker_m.end() if speaker_m else 0)
+        body = raw_sentence[speaker_m.end():] if speaker_m else raw_sentence
+        body_offset = sent_offset + (speaker_m.end() if speaker_m else 0)
 
-        for token_match in _SPECIFIC_DATE_TOKEN_RE.finditer(clause):
-            norm_token = re.sub(r"\s+", " ", token_match.group(0).strip().lower())
-            if norm_token in seen_tokens:
-                continue
-            seen_tokens.add(norm_token)
+        # Split compound sentences (", and ...") into milestone subclauses
+        subclauses: list[tuple[int, str]] = []
+        cursor = 0
+        for split_m in _SUBCLAUSE_SPLIT_RE.finditer(body):
+            subclauses.append((body_offset + cursor, body[cursor : split_m.start()]))
+            cursor = split_m.end()
+        subclauses.append((body_offset + cursor, body[cursor:]))
 
-            # Prefer the tightest meaningful timeline phrase starting from a timeline keyword
-            # in the same clause, or the clean clause itself if short.
-            kw_matches = [
-                m for m in _TIMELINE_CLAUSE_RE.finditer(clause) if m.start() <= token_match.start()
-            ]
-            if kw_matches:
-                phrase_start_in_clause = kw_matches[-1].start()
-                phrase_end_in_clause = token_match.end()
-                phrase = _clean_phrase(clause[phrase_start_in_clause:phrase_end_in_clause])
-            else:
-                phrase = _clean_phrase(clause) if len(clause.strip()) <= 70 else _clean_phrase(token_match.group(0))
+        for clause_offset, clause in subclauses:
+            bucket = _date_milestone_bucket(clause)
+            bucket_seen = seen_tokens_by_bucket.setdefault(bucket, set())
+            bucket_matches = dates_by_bucket.setdefault(bucket, [])
 
-            if phrase:
-                abs_start = text.find(phrase, max(0, clause_offset - 2))
-                if abs_start != -1:
-                    date_matches.append(_SpanRecord(abs_start, abs_start + len(phrase), phrase))
+            for token_match in _SPECIFIC_DATE_TOKEN_RE.finditer(clause):
+                raw_tok = token_match.group(0)
+                if re.fullmatch(r"\d+\s+(?:days?|weeks?|months?)", raw_tok, re.IGNORECASE):
+                    if not _TIMELINE_CLAUSE_RE.search(clause):
+                        continue
+                norm_token = re.sub(r"\s+", " ", raw_tok.strip().lower())
+                if norm_token in bucket_seen:
+                    continue
+                bucket_seen.add(norm_token)
 
-    if len(date_matches) >= 2:
-        phrases_summary = " vs. ".join(f'"{m.phrase}"' for m in date_matches[:3])
-        for rec in date_matches[:3]:
-            contradictions.append(
-                (
-                    rec.phrase,
-                    f"Conflicting timeline statement: {rec.phrase}",
-                    f"The request contains conflicting timeline/launch statements ({phrases_summary}).",
-                    f"Could you confirm the single intended launch date or deadline? The request mentions {phrases_summary}.",
+                kw_matches = [
+                    m for m in _TIMELINE_CLAUSE_RE.finditer(clause) if m.start() <= token_match.start()
+                ]
+                if kw_matches:
+                    phrase_start_in_clause = kw_matches[-1].start()
+                    phrase_end_in_clause = token_match.end()
+                    phrase = _clean_phrase(clause[phrase_start_in_clause:phrase_end_in_clause])
+                    abs_start = text.find(phrase, clause_offset + phrase_start_in_clause)
+                else:
+                    phrase = _clean_phrase(clause) if len(clause.strip()) <= 70 else _clean_phrase(raw_tok)
+                    abs_start = text.find(phrase, clause_offset)
+
+                if phrase and abs_start != -1:
+                    bucket_matches.append(_SpanRecord(abs_start, abs_start + len(phrase), phrase))
+
+    for _bucket, date_matches in dates_by_bucket.items():
+        if len(date_matches) >= 2:
+            phrases_summary = " vs. ".join(f'"{m.phrase}"' for m in date_matches[:3])
+            explanation = f"The request contains conflicting timeline/launch statements ({phrases_summary})."
+            groups.append(
+                _ContradictionGroup(
+                    items=[
+                        (rec.start, rec.end, rec.phrase, f"Conflicting timeline statement: {rec.phrase}", explanation)
+                        for rec in date_matches[:3]
+                    ],
+                    question=f"Which single delivery deadline is final — {phrases_summary}?",
+                    reason="Proceeding before resolving conflicting timelines risks missed milestones, rush trade-offs, or rework.",
                 )
             )
 
-    # 2. Conflicting budgets (e.g., "$2,000" and "$5,000")
-    budgets: list[_SpanRecord] = []
-    seen_budgets: set[str] = set()
-    for match in _BUDGET_RE.finditer(text):
-        val = match.group(0).strip()
-        norm_val = re.sub(r"\s+", "", val.lower())
-        if norm_val not in seen_budgets:
-            seen_budgets.add(norm_val)
-            budgets.append(_SpanRecord(match.start(), match.end(), val))
-
-    if len(budgets) >= 2:
-        summary = " vs. ".join(f'"{b.phrase}"' for b in budgets[:3])
-        for rec in budgets[:2]:
-            contradictions.append(
-                (
-                    rec.phrase,
-                    f"Conflicting budget figure: {rec.phrase}",
-                    f"Multiple different budget amounts appear in the request ({summary}).",
-                    f"Could you confirm the approved budget? Multiple amounts were mentioned ({summary}).",
-                )
+    # 2. Conflicting project budgets (supports ₹, INR, Rs., lakh, crore, $, €, £)
+    conflicting_budgets = find_conflicting_budgets(text)
+    if len(conflicting_budgets) >= 2:
+        summary = " vs. ".join(f'"{b.phrase}"' for b in conflicting_budgets[:3])
+        explanation = f"Multiple irreconcilable project budget amounts appear in the request ({summary})."
+        groups.append(
+            _ContradictionGroup(
+                items=[
+                    (b.start, b.end, b.phrase, f"Conflicting budget figure: {b.phrase}", explanation)
+                    for b in conflicting_budgets[:2]
+                ],
+                question=f"Which project budget figure is approved — {summary}?",
+                reason="Quoting or building against the wrong budget causes immediate scope mismatch and re-estimation.",
             )
+        )
 
     # 3. Direct feature negation vs inclusion (e.g., "no login" vs "add login")
     toggle_features = ["login", "payment", "payments", "blog", "mobile app", "checkout", "e-commerce", "ecommerce"]
     for feat in toggle_features:
-        neg_match = re.search(rf"\b(?:no|without|don't\s+need|do\s+not\s+need|skip|remove)\s+(?:a\s+|any\s+)?{re.escape(feat)}\b", text, re.IGNORECASE)
-        pos_match = re.search(rf"\b(?:add|include|need|want|require|with)\s+(?:a\s+|simple\s+|basic\s+)?{re.escape(feat)}\b", text, re.IGNORECASE)
+        neg_match = re.search(
+            rf"\b(?:no|without|don't\s+need|do\s+not\s+need|skip|remove)\s+(?:a\s+|any\s+)?{re.escape(feat)}\b",
+            text,
+            re.IGNORECASE,
+        )
+        pos_match = re.search(
+            rf"\b(?:add|include|need|want|require|with)\s+(?:a\s+|simple\s+|basic\s+)?{re.escape(feat)}\b",
+            text,
+            re.IGNORECASE,
+        )
         if neg_match and pos_match:
             neg_phrase = neg_match.group(0)
             pos_phrase = pos_match.group(0)
-            contradictions.append(
-                (
-                    neg_phrase,
-                    f"Conflicting {feat} requirement: {neg_phrase}",
-                    f'The request both requests ("{pos_phrase}") and excludes ("{neg_phrase}") {feat}.',
-                    f'Should {feat} be included in scope? The messages mention both "{pos_phrase}" and "{neg_phrase}".',
-                )
-            )
-            contradictions.append(
-                (
-                    pos_phrase,
-                    f"Conflicting {feat} requirement: {pos_phrase}",
-                    f'The request both requests ("{pos_phrase}") and excludes ("{neg_phrase}") {feat}.',
-                    f'Should {feat} be included in scope? The messages mention both "{pos_phrase}" and "{neg_phrase}".',
+            explanation = f'The request both requests ("{pos_phrase}") and excludes ("{neg_phrase}") {feat}.'
+            groups.append(
+                _ContradictionGroup(
+                    items=[
+                        (neg_match.start(), neg_match.end(), neg_phrase, f"Conflicting {feat} requirement: {neg_phrase}", explanation),
+                        (pos_match.start(), pos_match.end(), pos_phrase, f"Conflicting {feat} requirement: {pos_phrase}", explanation),
+                    ],
+                    question=f'Should {feat} be included in scope? The messages state both "{pos_phrase}" and "{neg_phrase}".',
+                    reason=f"Building or omitting {feat} without resolving this conflict risks wasted development hours or missing scope.",
                 )
             )
 
-    return contradictions
+    # 4. Technology stack contradictions (e.g., React vs WordPress / Webflow / Shopify)
+    tech_conflict_pairs = [
+        (r"\bReact\b", r"\bWordPress\b"),
+        (r"\bNext\.?js\b", r"\bWordPress\b"),
+        (r"\bVue(?:\.?js)?\b", r"\bWordPress\b"),
+        (r"\bShopify\b", r"\bWordPress\b"),
+        (r"\bWebflow\b", r"\bReact\b"),
+    ]
+    for pat_a, pat_b in tech_conflict_pairs:
+        ma = re.search(pat_a, text, re.IGNORECASE)
+        mb = re.search(pat_b, text, re.IGNORECASE)
+        if ma and mb:
+            pa, pb = ma.group(0), mb.group(0)
+            explanation = f'The request mentions conflicting platforms/technologies ("{pa}" vs. "{pb}").'
+            groups.append(
+                _ContradictionGroup(
+                    items=[
+                        (ma.start(), ma.end(), pa, f"Conflicting technology choice: {pa}", explanation),
+                        (mb.start(), mb.end(), pb, f"Conflicting technology choice: {pb}", explanation),
+                    ],
+                    question=f'Should the project be built with {pa} or {pb}?',
+                    reason="Choosing the wrong tech stack affects architecture, hosting, cost, and cannot be swapped mid-build without rework.",
+                )
+            )
+
+    # 5. Conflicting page counts (e.g., "4 pages" vs "10 pages")
+    page_counts: list[tuple[int, int, str, int]] = []
+    seen_counts: set[int] = set()
+    for pm in re.finditer(r"\b(\d{1,3})\s*-?\s*pages?\b", text, re.IGNORECASE):
+        num = int(pm.group(1))
+        if num not in seen_counts:
+            seen_counts.add(num)
+            page_counts.append((pm.start(), pm.end(), pm.group(0), num))
+    if len(page_counts) >= 2:
+        summary = " vs. ".join(f'"{p[2]}"' for p in page_counts[:2])
+        explanation = f"The request states conflicting page counts ({summary})."
+        groups.append(
+            _ContradictionGroup(
+                items=[
+                    (p[0], p[1], p[2], f"Conflicting page count: {p[2]}", explanation)
+                    for p in page_counts[:2]
+                ],
+                question=f"How many pages should be included in the initial build ({summary})?",
+                reason="Page count directly changes layout, copy integration, and QA hours in the estimate.",
+            )
+        )
+
+    return groups
 
 
 def _extract_confirmed_items(text: str, unclear_spans: list[tuple[int, int]]) -> list[tuple[str, str]]:
-    """Extract explicit, factual core requirements directly supported by verbatim text."""
+    """Extract explicit, factual core requirements directly supported by verbatim text.
+
+    Never allows an adjacent subjective adjective to suppress an independently
+    confirmed high-level deliverable (e.g. 'need a modern website' -> Confirmed website).
+    """
     confirmed: list[tuple[str, str]] = []
     seen_norm: set[str] = set()
+    has_website_deliverable = False
 
     def add_if_valid(requirement: str, phrase: str) -> None:
         cleaned = _clean_phrase(phrase)
@@ -334,58 +461,149 @@ def _extract_confirmed_items(text: str, unclear_spans: list[tuple[int, int]]) ->
         seen_norm.add(norm_key)
         confirmed.append((requirement, cleaned))
 
-    # Pattern 1: Core deliverable ("website for my bakery", "bakery website", "mobile app for ...", etc.)
-    deliverable_patterns = [
-        re.compile(
-            r"\b((?:website|web\s+app|web\s+application|landing\s+page|online\s+store|e-?commerce\s+site|portfolio|portal|platform|dashboard|app)\s+for\s+(?:my|our|a|the)?\s*[A-Za-z0-9][A-Za-z0-9\s&-]{1,40}?)(?=[.,;!?\n]|$)",
+    def _is_negated_or_existing(match_start: int) -> bool:
+        """Return True if the preceding clause negates the deliverable or describes an existing site."""
+        left = match_start
+        while left > 0 and text[left - 1] not in ".!?\n,;":
+            left -= 1
+        prefix = text[left:match_start]
+        # Explicit rebuild/replace request overrides "old/existing" description
+        if re.search(
+            r"\b(?:rebuild|redesign|replace|revamp|remake|overhaul|build\s+a\s+new)\b",
+            prefix,
             re.IGNORECASE,
-        ),
-        re.compile(
-            r"\b([A-Za-z0-9]+\s+(?:website|web\s+app|landing\s+page|online\s+store|portfolio|portal|dashboard))\b",
+        ):
+            return False
+        if re.search(
+            r"\b(?:do\s+not|don't|dont|not|no|never|without|skip)\s+(?:need|want|require|build|create)?\s*(?:a|an|the|any|new)?\s*$",
+            prefix,
             re.IGNORECASE,
-        ),
-    ]
-    vague_prefixes = {"modern", "beautiful", "simple", "clean", "fast", "professional", "new", "nice", "good", "great", "sleek", "attractive"}
-    for pattern in deliverable_patterns:
-        for match in pattern.finditer(text):
-            phrase = _clean_phrase(match.group(1))
-            first_word = phrase.split()[0].lower() if phrase.split() else ""
-            if first_word in vague_prefixes:
-                # Strip leading vague adjective so the confirmed phrase stays strictly factual
-                rest = phrase[len(phrase.split()[0]):].strip()
-                if len(rest.split()) >= 2:
-                    phrase = rest
-                else:
-                    continue
-            if phrase.lower() in {"a website", "the website", "my website", "our website"}:
-                continue
-            add_if_valid(f"Build a {phrase}", phrase)
+        ):
+            return True
+        if re.search(
+            r"\b(?:already\s+have|have\s+(?:a|an|the)?|existing|current|old|previous|legacy)\s*(?:a|an|the)?\s*$",
+            prefix,
+            re.IGNORECASE,
+        ):
+            return True
+        return False
 
-    # Pattern 2: Explicit capability statements ("Customers should be able to ...", "Users can ...", "Visitors must be able to ...")
+    # Pattern 0: Unambiguous project budget (single reconciled budget -> Confirmed)
+    budget_mentions = find_budget_mentions(text)
+    if budget_mentions and not find_conflicting_budgets(text):
+        first_b = budget_mentions[0]
+        add_if_valid(f"Project budget of {first_b.phrase}", first_b.phrase)
+
+    # Pattern 1: Core deliverable with explicit subject ("website for my bakery", "website for our yoga studio", "4-page portfolio website")
+    deliverable_for_re = re.compile(
+        r"\b((?:website|web\s+app|web\s+application|landing\s+page|online\s+store|e-?commerce\s+site|"
+        r"portfolio(?:\s+website)?|portal|platform|dashboard|mobile\s+app|app)\s+for\s+"
+        r"(?:my|our|a|the)?\s*[A-Za-z0-9][A-Za-z0-9\s&-]{1,40}?)(?=[.,;!?\n]|$)",
+        re.IGNORECASE,
+    )
+    for match in deliverable_for_re.finditer(text):
+        if _is_negated_or_existing(match.start()):
+            continue
+        phrase = _clean_phrase(match.group(1))
+        add_if_valid(f"Build a {phrase}", phrase)
+        if "website" in phrase.lower() or "site" in phrase.lower():
+            has_website_deliverable = True
+
+    deliverable_prefix_re = re.compile(
+        r"\b([A-Za-z0-9-]+(?:\s+[A-Za-z0-9-]+)?\s+(?:website|web\s+app|landing\s+page|online\s+store|portfolio|portal|dashboard))\b",
+        re.IGNORECASE,
+    )
+    non_deliverable_prefixes = {
+        "modern", "beautiful", "simple", "clean", "fast", "professional",
+        "nice", "good", "great", "sleek", "attractive", "a", "an", "the",
+        "my", "our", "this", "that", "their", "your",
+        "have", "has", "had", "need", "needs", "want", "wants", "not", "no",
+        "dont", "don't", "old", "current", "existing", "previous", "legacy",
+        "already", "slow", "ugly", "broken", "build", "create", "develop",
+        "make", "improve", "fix", "update", "review", "check", "on", "for", "of",
+    }
+    for match in deliverable_prefix_re.finditer(text):
+        if _is_negated_or_existing(match.start()):
+            continue
+        phrase = _clean_phrase(match.group(1))
+        tokens = phrase.split()
+        # Reject phrases explicitly describing an existing/old/negated site
+        if any(
+            tok.lower() in {"old", "current", "existing", "previous", "legacy", "have", "not", "no", "dont", "don't"}
+            for tok in tokens[:-1]
+        ):
+            continue
+        while len(tokens) > 1 and tokens[0].lower() in non_deliverable_prefixes:
+            tokens.pop(0)
+        factual_phrase = " ".join(tokens)
+        if len(tokens) >= 2 and factual_phrase.lower() != "new website":
+            add_if_valid(f"Build a {factual_phrase}", factual_phrase)
+            if "website" in factual_phrase.lower():
+                has_website_deliverable = True
+
+    # Pattern 1b: High-level website/app deliverable even when modified by "new" or a subjective adjective
+    # Handles: "I need a new website", "I need a modern website", "We need a professional website",
+    # "I run a small yoga studio and need a new website", "We do not need a website, we need a mobile app."
+    if not has_website_deliverable:
+        high_level_re = re.compile(
+            r"\b(?:(?:I|we)\s+(?:run\s+(?:a|an|the)?\s*(?P<biz>[A-Za-z0-9\s&-]{2,35}?)\s+and\s+)?)?"
+            r"(?P<verb>need|want|require|build|create|develop|rebuild|redesign|replace|looking\s+for)\s+(?:a|an|the)?\s*"
+            r"(?:(?:modern|clean|professional|beautiful|sleek|simple|fast|attractive|nice|great)\s+)*"
+            r"(?P<deliv>(?:new\s+)?(?:website|web\s+app|web\s+application|landing\s+page|online\s+store|portfolio|portal|dashboard|mobile\s+app))\b",
+            re.IGNORECASE,
+        )
+        for m_hl in high_level_re.finditer(text):
+            if _is_negated_or_existing(m_hl.start("verb")):
+                continue
+            deliv_phrase = _clean_phrase(m_hl.group("deliv"))
+            biz = _clean_phrase(m_hl.group("biz") or "")
+            if biz:
+                req = f"Build a {deliv_phrase} for a {biz}"
+            else:
+                req = f"Build a {deliv_phrase}"
+            add_if_valid(req, deliv_phrase)
+            has_website_deliverable = True
+            break
+        if not has_website_deliverable:
+            # Handle declarative delivery references like "The website should be ready within 10 days."
+            # Never matches existing-site complaints like "Our old website is slow and ugly."
+            subj_web = re.search(
+                r"\b((?:the|our|my)\s+(?:website|web\s+app|online\s+store|portal))\s+"
+                r"(?:should\s+be\s+(?:ready|live|launched|built|completed)|must\s+(?:go\s+live|be\s+ready)|will\s+be\s+ready)\b",
+                text,
+                re.IGNORECASE,
+            )
+            if subj_web and not _is_negated_or_existing(subj_web.start()):
+                add_if_valid("Build a website", subj_web.group(1))
+                has_website_deliverable = True
+
+    # Pattern 2: Explicit capability statements
     capability_re = re.compile(
-        r"\b((?:customers|users|visitors|clients|members|admins|staff|buyers|patients|students)\s+(?:should\s+be\s+able\s+to|must\s+be\s+able\s+to|need\s+to\s+be\s+able\s+to|can|will\s+be\s+able\s+to)\s+[^.!?\n]{3,90}?)(?=[.!?\n]|$)",
+        r"\b((?:customers|users|visitors|clients|members|admins|staff|buyers|patients|students)\s+"
+        r"(?:should\s+be\s+able\s+to|must\s+be\s+able\s+to|need\s+to\s+be\s+able\s+to|can|will\s+be\s+able\s+to)\s+"
+        r"[^.!?\n]{3,90}?)(?=[.!?\n]|$)",
         re.IGNORECASE,
     )
     for match in capability_re.finditer(text):
         phrase = _clean_phrase(match.group(1))
-        # Capitalize first letter cleanly for the requirement description
         req = phrase[0].upper() + phrase[1:]
         add_if_valid(req, phrase)
 
-    # Pattern 3: Explicit feature/section inclusion ("include a contact form", "must have a menu page", "display our products")
+    # Pattern 3: Explicit feature/section inclusion
     explicit_action_re = re.compile(
-        r"\b((?:show|display|list|showcase|feature|include|have)\s+(?:our|my|the|a)?\s*(?:[A-Za-z0-9&-]+\s+){0,4}(?:products?|menu|services?|portfolio|gallery|contact\s+form|hours|location|pricing|team|testimonials|catalog|photos?|images?))\b",
+        r"\b((?:show|display|list|showcase|feature|include|have)\s+(?:our|my|the|a)?\s*"
+        r"(?:[A-Za-z0-9&-]+\s+){0,4}(?:products?|menu|services?|portfolio|gallery|contact\s+form|"
+        r"hours|location|pricing|team|testimonials|catalog|photos?|images?))\b",
         re.IGNORECASE,
     )
     for match in explicit_action_re.finditer(text):
         phrase = _clean_phrase(match.group(1))
-        # Avoid duplicating something already covered inside a capability statement
         if any(phrase.lower() in existing_phrase.lower() for _, existing_phrase in confirmed):
             continue
         req = phrase[0].upper() + phrase[1:]
         add_if_valid(req, phrase)
 
-    # Pattern 3b: Explicit functional actions even when one detail is pending (e.g. "Contact form should email me")
+    # Pattern 3b: Explicit functional actions even when one detail is pending
     functional_action_re = re.compile(
         r"\b(contact\s+form\s+(?:should|must|will|needs\s+to)\s+(?:email|send\s+(?:an?\s+)?email\s+to)\s+(?:me|us|the\s+client))\b",
         re.IGNORECASE,
@@ -394,13 +612,15 @@ def _extract_confirmed_items(text: str, unclear_spans: list[tuple[int, int]]) ->
         phrase = _clean_phrase(match.group(1))
         add_if_valid("Contact form that emails the client", phrase)
 
-    # Pattern 4: Fallback sentence-level explicit "I need / We need / Build / Create" if nothing matched yet
+    # Pattern 4: Generic explicit need fallback if nothing matched yet
     if not confirmed:
         fallback_need_re = re.compile(
             r"\b(?:I\s+need|We\s+need|Need|Looking\s+for|Build|Create|Develop)\s+(?:a|an|the)?\s*([^.!?\n]{4,80}?)(?=[.!?\n]|$)",
             re.IGNORECASE,
         )
         for match in fallback_need_re.finditer(text):
+            if _is_negated_or_existing(match.start()):
+                continue
             phrase = _clean_phrase(match.group(1))
             if not _overlaps_any(match.start(1), match.end(1), unclear_spans):
                 add_if_valid(f"Deliver: {phrase}", phrase)
@@ -455,11 +675,7 @@ PENDING_DEPENDENCY_PATTERNS: list[tuple[re.Pattern[str], str, str, str]] = [
 
 
 def detect_pending_dependency_promises(text: str) -> list[tuple[int, int, str, str, str, str]]:
-    """Detect all client promises to provide something later.
-
-    Returns non-overlapping tuples of:
-      (start, end, verbatim_phrase, requirement, explanation, question)
-    """
+    """Detect all client promises to provide something later."""
     found: list[tuple[int, int, str, str, str, str]] = []
     claimed: list[tuple[int, int]] = []
     for pattern, req, explanation, q_text in PENDING_DEPENDENCY_PATTERNS:
@@ -480,23 +696,28 @@ def detect_pending_dependency_promises(text: str) -> list[tuple[int, int, str, s
     return found
 
 
-def _extract_missing_decisions(text: str) -> list[tuple[str, str, str]]:
-    """Return single-decision relevant missing items as (decision, why_it_matters, question)."""
+def _extract_missing_decisions(
+    text: str,
+    *,
+    has_visual_subjective_unclear: bool = False,
+) -> list[tuple[str, str, str]]:
+    """Return neutral, single-decision missing items without assuming industry conventions."""
     lower = text.lower()
+    is_web_project = bool(_WEB_PROJECT_RE.search(text))
     missing: list[tuple[str, str, str]] = []
 
-    # 1. Budget range (always prioritized when absent)
-    if not _BUDGET_RE.search(text) and not re.search(r"\bbudget\s+(?:is|of)\b", lower):
+    # 1. Project budget (only when no explicit INR or international budget is present)
+    if not has_explicit_budget(text):
         missing.append(
             (
                 "Project budget",
-                "Knowing the budget range helps prioritize essential features versus future-phase enhancements.",
+                "Without a budget range, the proposal may over-engineer features or require re-scoping after work begins.",
                 "What is your target budget range for this project?",
             )
         )
 
-    # 2. Required website pages (skip if client explicitly listed pages e.g. '4-page ... (Home, About, ...)')
-    if any(k in lower for k in ("website", "site", "web app", "portal", "landing page")):
+    # 2. Required website pages (only for web projects when pages aren't explicitly listed)
+    if is_web_project:
         if not re.search(
             r"\b(?:\d+-?page|pages?\s*:|home\s*,\s*about|home\s+page|about\s+page|contact\s+page|sitemap)\b",
             lower,
@@ -504,90 +725,84 @@ def _extract_missing_decisions(text: str) -> list[tuple[str, str, str]]:
             missing.append(
                 (
                     "Required website pages",
-                    "The exact list of pages directly determines design and development scope.",
+                    "Each additional page adds design, layout, and QA work, directly changing both timeline and estimate.",
                     "Which exact pages should be included in the initial launch?",
                 )
             )
 
-    # 3. Studio / class schedule & booking (if yoga/fitness/studio/classes mentioned)
-    if any(k in lower for k in ("yoga", "studio", "fitness", "gym", "pilates", "class", "classes")):
-        if not re.search(r"\b(?:schedule|timetable|calendar)\b", lower):
-            missing.append(
-                (
-                    "Class schedule display",
-                    "Displaying a static timetable versus a live synced schedule significantly changes implementation effort.",
-                    "Should the class schedule be edited manually on the site or synced from an external calendar?",
-                )
+    # 3. Neutral core functionality scope (never assume booking/payments/schedules for studios or shops)
+    if is_web_project:
+        has_explicit_interactivity = bool(
+            re.search(
+                r"\b(?:static\s+only|informational\s+only|brochure\s+site|contact\s+form|"
+                r"order(?:ing)?|cart|checkout|booking|login)\b",
+                lower,
             )
-        if not re.search(r"\b(?:booking|book\s+online|reservations?)\b", lower):
+        )
+        if not has_explicit_interactivity:
             missing.append(
                 (
-                    "Online class booking",
-                    "Adding class booking introduces third-party integration or custom scheduling complexity.",
-                    "Should visitors book classes directly on the website or through an external booking link?",
-                )
-            )
-
-    # 4. Product ordering & online payments (if products/bakery/store/shop mentioned)
-    if any(k in lower for k in ("product", "bakery", "store", "shop", "catalog", "menu", "items")):
-        if not re.search(r"\b(?:order(?:ing)?|cart|checkout|buy\s+online|e-?commerce)\b", lower):
-            missing.append(
-                (
-                    "Online product ordering",
-                    "A catalog showcase site is significantly smaller in scope than a full online ordering workflow.",
-                    "Should visitors only browse products, or should they also place orders online?",
+                    "Core website functionality",
+                    "Interactive features add backend, security, and testing hours compared to a static informational site.",
+                    "Should the website be informational only, or do you need any interactive features?",
                 )
             )
 
-    if any(k in lower for k in ("product", "bakery", "store", "shop", "yoga", "studio", "booking")):
-        if not re.search(r"\b(?:payment|pay\s+online|stripe|paypal|credit\s+card|checkout)\b", lower):
-            missing.append(
-                (
-                    "Online payment processing",
-                    "Adding payment processing requires gateway setup, security handling, taxes, and receipt workflows.",
-                    "Will customers pay online through the website, and if so which payment provider do you prefer?",
-                )
-            )
-
-    # 5. Login capabilities (if login/account mentioned without detail)
+    # 4. Login capabilities (only when client explicitly asked for login without detail)
     if re.search(r"\b(?:login|sign\s*in|account|auth)\b", lower):
         if not re.search(r"\b(?:password\s+reset|oauth|google\s+login|role|admin\s+only|registration)\b", lower):
             missing.append(
                 (
                     "Expected login capabilities",
-                    "Clarifying who logs in and what authenticated users can do prevents unexpected backend scope.",
+                    "Adding full registration, password recovery, and roles instead of basic access can double backend effort.",
                     "Who needs to log in (customers, staff, or admin), and what should they access?",
                 )
             )
 
-    # 6. Single Design direction decision (if no brand guide/logo/design specified)
-    if not re.search(r"\b(?:brand\s+guide|figma|mockup|wireframe|design\s+system)\b", lower):
+    # 5. Content ownership (skip if client already said they'll send content/photos)
+    if not re.search(
+        r"\b(?:send\s+(?:the\s+|our\s+|my\s+)?(?:content|copy|photos?)|provide\s+(?:the\s+)?content|copywriting)\b",
+        lower,
+    ):
+        missing.append(
+            (
+                "Content ownership",
+                "If copywriting or photography falls on the developer instead of the client, both project cost and delivery time increase.",
+                "Will you supply the finished text and photos, or should I handle content creation?",
+            )
+        )
+
+    # 6. Design direction (only when no brand guide specified AND not already covered by visual subjective adjectives)
+    if not has_visual_subjective_unclear and not re.search(
+        r"\b(?:brand\s+guide|figma|mockup|wireframe|design\s+system)\b", lower
+    ):
         missing.append(
             (
                 "Design direction",
-                "Knowing whether brand guidelines or design references exist determines visual design effort.",
+                "Creating branding and custom visual design from scratch adds significant design hours compared to following existing guidelines.",
                 "Do you have a logo, colours or brand guidelines I should follow?",
             )
         )
 
-    # 7. Separate Website hosting and Domain/DNS decisions
-    if not re.search(r"\b(?:hosting|vercel|netlify|aws|cloudflare|shopify|wordpress|squarespace)\b", lower):
-        missing.append(
-            (
-                "Website hosting",
-                "Hosting platform choice affects build setup, deployment workflow, and recurring costs.",
-                "Where should the site be hosted?",
+    # 7. Hosting & Domain ONLY when relevant to a web deployment
+    if is_web_project:
+        if not re.search(r"\b(?:hosting|vercel|netlify|aws|cloudflare|shopify|wordpress|squarespace)\b", lower):
+            missing.append(
+                (
+                    "Website hosting",
+                    "Hosting choice changes build configuration, form-handling options, and ongoing monthly fees for the client.",
+                    "Where should the site be hosted?",
+                )
             )
-        )
 
-    if not re.search(r"\b(?:domain|dns)\b", lower):
-        missing.append(
-            (
-                "Domain name and DNS",
-                "Confirming domain ownership and DNS access avoids launch-day delays.",
-                "Do you already own a domain name, and who will manage its DNS?",
+        if not re.search(r"\b(?:domain|dns)\b", lower):
+            missing.append(
+                (
+                    "Domain name and DNS",
+                    "Missing domain ownership or DNS access on launch day will prevent pointing the live site to your URL on schedule.",
+                    "Do you already own a domain name, and who will manage its DNS?",
+                )
             )
-        )
 
     return missing[:6]
 
@@ -600,40 +815,40 @@ def analyze_with_fallback(text: str) -> RawAnalysisOutput:
     unclear_idx = 1
     question_idx = 1
 
-    # 1. Contradictions FIRST (highest priority)
-    contradiction_records = _extract_contradictions(text)
-    seen_contradiction_questions: set[str] = set()
-    for phrase, req, explanation, q_text in contradiction_records:
-        item_id = f"U{unclear_idx}"
-        unclear_idx += 1
-        unclear_items.append(
-            RawUnclearItem(
-                id=item_id,
-                requirement=req,
-                evidence_phrase=phrase,
-                ambiguity_tag="Contradiction",
-                explanation=explanation,
+    # 1. Contradictions FIRST (highest priority; ONE consolidated question per conflict group)
+    contradiction_groups = _extract_contradiction_groups(text)
+    for group in contradiction_groups:
+        group_item_ids: list[str] = []
+        for start, end, phrase, req, explanation in group.items:
+            item_id = f"U{unclear_idx}"
+            unclear_idx += 1
+            group_item_ids.append(item_id)
+            unclear_items.append(
+                RawUnclearItem(
+                    id=item_id,
+                    requirement=req,
+                    evidence_phrase=phrase,
+                    ambiguity_tag="Contradiction",
+                    explanation=explanation,
+                )
             )
-        )
-        pos = text.find(phrase)
-        if pos != -1:
-            claimed_unclear_spans.append((pos, pos + len(phrase)))
+            claimed_unclear_spans.append((start, end))
 
-        if q_text not in seen_contradiction_questions:
-            seen_contradiction_questions.add(q_text)
+        if group_item_ids:
             questions.append(
                 RawQuestionItem(
                     id=f"Q{question_idx}",
-                    question=q_text,
-                    related_item_id=item_id,
+                    question=group.question,
+                    related_item_id=group_item_ids[0],
+                    related_item_ids=group_item_ids,
                     priority=1,
-                    reason=explanation,
+                    reason=group.reason,
                     category="Contradiction",
                 )
             )
             question_idx += 1
 
-    # 2. Hidden Scope Multipliers (priority 2)
+    # 2. Hidden Scope Multipliers
     seen_scope_phrases: set[str] = set()
     for pattern, req, explanation, q_text in HIDDEN_SCOPE_PATTERNS:
         for match in pattern.finditer(text):
@@ -663,6 +878,7 @@ def analyze_with_fallback(text: str) -> RawAnalysisOutput:
                     id=f"Q{question_idx}",
                     question=q_text,
                     related_item_id=item_id,
+                    related_item_ids=[item_id],
                     priority=2,
                     reason=explanation,
                     category="Hidden Scope Multiplier",
@@ -670,7 +886,7 @@ def analyze_with_fallback(text: str) -> RawAnalysisOutput:
             )
             question_idx += 1
 
-    # 3. Missing Metrics (priority 3)
+    # 3. Missing Metrics
     seen_metric_phrases: set[str] = set()
     for pattern, req, explanation, q_text in MISSING_METRIC_PATTERNS:
         for match in pattern.finditer(text):
@@ -700,6 +916,7 @@ def analyze_with_fallback(text: str) -> RawAnalysisOutput:
                     id=f"Q{question_idx}",
                     question=q_text,
                     related_item_id=item_id,
+                    related_item_ids=[item_id],
                     priority=3,
                     reason=explanation,
                     category="Missing Metric",
@@ -707,7 +924,7 @@ def analyze_with_fallback(text: str) -> RawAnalysisOutput:
             )
             question_idx += 1
 
-    # 3b. Pending Dependencies (client will provide something later)
+    # 3b. Pending Dependencies
     seen_dep_phrases: set[str] = set()
     for pattern, req, explanation, q_text in PENDING_DEPENDENCY_PATTERNS:
         for match in pattern.finditer(text):
@@ -737,6 +954,7 @@ def analyze_with_fallback(text: str) -> RawAnalysisOutput:
                     id=f"Q{question_idx}",
                     question=q_text,
                     related_item_id=item_id,
+                    related_item_ids=[item_id],
                     priority=4,
                     reason=explanation,
                     category="Pending Dependency",
@@ -744,9 +962,10 @@ def analyze_with_fallback(text: str) -> RawAnalysisOutput:
             )
             question_idx += 1
 
-    # 4. Subjective Adjectives (priority 6)
+    # 4. Subjective Adjectives (grouped adjacent aesthetic terms + deduplicated visual questions)
     seen_subj_phrases: set[str] = set()
-    seen_subj_questions: set[str] = set()
+    has_visual_subjective = False
+    visual_adj_ids: list[str] = []
     for pattern, req, explanation, q_text in SUBJECTIVE_PATTERNS:
         for match in pattern.finditer(text):
             start, end = match.start(), match.end()
@@ -770,19 +989,41 @@ def analyze_with_fallback(text: str) -> RawAnalysisOutput:
                     explanation=explanation,
                 )
             )
-            if q_text not in seen_subj_questions:
-                seen_subj_questions.add(q_text)
+            is_visual = bool(re.search(_VISUAL_ADJ_WORD, phrase, re.IGNORECASE))
+            if is_visual:
+                has_visual_subjective = True
+                visual_adj_ids.append(item_id)
+            else:
                 questions.append(
                     RawQuestionItem(
                         id=f"Q{question_idx}",
                         question=q_text,
                         related_item_id=item_id,
+                        related_item_ids=[item_id],
                         priority=5,
                         reason=explanation,
                         category="Subjective Adjective",
                     )
                 )
                 question_idx += 1
+
+    if visual_adj_ids:
+        adj_phrases = [
+            u.evidence_phrase for u in unclear_items if u.id in visual_adj_ids
+        ]
+        summary_phrase = ", ".join(adj_phrases)
+        questions.append(
+            RawQuestionItem(
+                id=f"Q{question_idx}",
+                question=f'Do you have brand guidelines or 2–3 reference websites matching the "{summary_phrase}" style you want?',
+                related_item_id=visual_adj_ids[0],
+                related_item_ids=visual_adj_ids,
+                priority=5,
+                reason="Without concrete visual references or brand guidelines, the first design pass may miss your taste and require unpaid revision rounds.",
+                category="Subjective Adjective",
+            )
+        )
+        question_idx += 1
 
     # 5. Confirmed items (strictly factual, verbatim phrases)
     confirmed_items: list[RawConfirmedItem] = []
@@ -795,9 +1036,12 @@ def analyze_with_fallback(text: str) -> RawAnalysisOutput:
             )
         )
 
-    # 6. Missing decisions (priority 4)
+    # 6. Missing decisions (neutral, no project-type assumptions)
     missing_items: list[RawMissingItem] = []
-    for idx, (decision, why_it_matters, q_text) in enumerate(_extract_missing_decisions(text), start=1):
+    for idx, (decision, why_it_matters, q_text) in enumerate(
+        _extract_missing_decisions(text, has_visual_subjective_unclear=has_visual_subjective),
+        start=1,
+    ):
         m_id = f"M{idx}"
         missing_items.append(
             RawMissingItem(
@@ -811,6 +1055,7 @@ def analyze_with_fallback(text: str) -> RawAnalysisOutput:
                 id=f"Q{question_idx}",
                 question=q_text,
                 related_item_id=m_id,
+                related_item_ids=[m_id],
                 priority=4,
                 reason=why_it_matters,
                 category="Missing Decision",

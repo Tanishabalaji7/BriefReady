@@ -83,3 +83,53 @@ def test_repeated_phrase_disambiguation_with_context_and_used_spans():
     assert original[first[0] : first[1]] == "simple"
     assert original[second[0] : second[1]] == "simple"
 
+
+def test_unicode_dashes_zero_width_outer_quotes_and_trailing_punctuation():
+    # En dash & em dash normalized to ASCII hyphen with exact original offsets
+    original_dash = "Budget is ₹30,000–₹50,000 — delivery in 2 weeks."
+    span_en = match_evidence_span(original_dash, "₹30,000-₹50,000")
+    assert span_en is not None
+    assert original_dash[span_en[0] : span_en[1]] == "₹30,000–₹50,000"
+
+    span_em = match_evidence_span(original_dash, "₹50,000 - delivery")
+    assert span_em is not None
+    assert original_dash[span_em[0] : span_em[1]] == "₹50,000 — delivery"
+
+    # Zero-width characters ignored while keeping exact original offsets
+    original_zw = "Need a mo\u200bdern web\ufeffsite ASAP."
+    span_zw = match_evidence_span(original_zw, "modern website")
+    assert span_zw is not None
+    assert original_zw[span_zw[0] : span_zw[1]] == "mo\u200bdern web\ufeffsite"
+
+    # Outer wrapping quotes and minor trailing punctuation fallback
+    original_plain = "Please get it done ASAP for our launch."
+    span_quoted = match_evidence_span(original_plain, '"ASAP."')
+    assert span_quoted is not None
+    assert original_plain[span_quoted[0] : span_quoted[1]] == "ASAP"
+
+    # Oxford comma drift without inventing words
+    original_ox = "It should look modern, clean and professional."
+    span_ox = match_evidence_span(original_ox, "modern, clean, and professional")
+    assert span_ox is not None
+    assert original_ox[span_ox[0] : span_ox[1]] == "modern, clean and professional"
+
+    # Still strictly rejects non-existent/invented words
+    assert match_evidence_span(original_ox, "modern, sleek and minimal") is None
+
+
+def test_ellipsis_bidirectional_normalization_and_single_period_rejection():
+    # Unicode ellipsis <-> ASCII triple dot preserve exact original offsets
+    orig_uni = "Wait… really?"
+    span_from_dots = match_evidence_span(orig_uni, "Wait...")
+    assert span_from_dots == (0, 5)
+    assert orig_uni[span_from_dots[0] : span_from_dots[1]] == "Wait…"
+
+    orig_dots = "Wait... really?"
+    span_from_uni = match_evidence_span(orig_dots, "Wait…")
+    assert span_from_uni == (0, 7)
+    assert orig_dots[span_from_uni[0] : span_from_uni[1]] == "Wait..."
+
+    # Single period MUST NOT match Unicode ellipsis
+    assert match_evidence_span(orig_uni, "Wait.") is None
+    assert match_evidence_span("…", ".") is None
+
