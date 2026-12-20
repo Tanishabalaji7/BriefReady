@@ -24,22 +24,22 @@
 
   /* Light Theme Surfaces & Text */
   --bg-page: #fff8e7;
-  --bg-surface: #fffdf7;
+  --bg-surface: #fffdf9;
   --bg-surface-panel: #e8d5c4;
-  --bg-surface-subtle: #f3e6d8;
-  --bg-surface-warm: #f7ecdf;
-  --bg-input: #fffdf8;
+  --bg-surface-subtle: #f5ece2;
+  --bg-surface-warm: #f7efe5;
+  --bg-input: #fffdf9;
   --bg-nav: #4a1428;
   --text-nav: #fff8e7;
   --text-nav-muted: #e8d5c4;
 
-  --text-primary: #2d0d19;
+  --text-primary: #240a14;
   --text-heading: #4a1428;
-  --text-secondary: #532637;
-  --text-muted: #764a5b;
+  --text-secondary: #431d2c;
+  --text-muted: #56303e;
 
-  --border-subtle: rgba(74, 20, 40, 0.24);
-  --border-strong: rgba(74, 20, 40, 0.58);
+  --border-subtle: rgba(74, 20, 40, 0.2);
+  --border-strong: rgba(74, 20, 40, 0.52);
   --border-brand: #4a1428;
 
   /* Actions */
@@ -73,10 +73,16 @@
   --contradiction-highlight: rgba(255, 84, 120, 0.32);
   --contradiction-highlight-border: #e0244d;
 
-  --missing-bg: #ffedf2;
-  --missing-border: #ff5478;
-  --missing-border-strong: #e63960;
-  --missing-text: #501528;
+  /* Missing = Neutral Slate / Grey (Red reserved exclusively for Contradiction) */
+  --missing-bg: #f1f5f9;
+  --missing-border: #64748b;
+  --missing-border-strong: #475569;
+  --missing-text: #1e293b;
+
+  /* Pending Approval = Crisp Amber Outline & Text */
+  --pending-bg: #fffbeb;
+  --pending-border: #d97706;
+  --pending-text: #854d0e;
 
   --fallback-bg: #f5e6d3;
   --fallback-border: #ffc247;
@@ -107,7 +113,7 @@
   --text-primary: #fff8e7;
   --text-heading: #fff8e7;
   --text-secondary: #e8d5c4;
-  --text-muted: #c2a799;
+  --text-muted: #d4bdb0;
 
   --border-subtle: rgba(232, 213, 196, 0.22);
   --border-strong: rgba(232, 213, 196, 0.45);
@@ -144,10 +150,16 @@
   --contradiction-highlight: rgba(255, 84, 120, 0.3);
   --contradiction-highlight-border: #ff5478;
 
-  --missing-bg: rgba(255, 84, 120, 0.12);
-  --missing-border: #ff5478;
-  --missing-border-strong: #ff5478;
-  --missing-text: #ffc9d6;
+  /* Missing = Neutral Slate / Grey (Dark) */
+  --missing-bg: rgba(148, 163, 184, 0.14);
+  --missing-border: #94a3b8;
+  --missing-border-strong: #94a3b8;
+  --missing-text: #e2e8f0;
+
+  /* Pending Approval = Crisp Amber Outline & Text (Dark) */
+  --pending-bg: rgba(255, 194, 71, 0.14);
+  --pending-border: #ffc247;
+  --pending-text: #ffe08a;
 
   --fallback-bg: rgba(255, 194, 71, 0.12);
   --fallback-border: #ffc247;

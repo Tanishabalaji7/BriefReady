@@ -538,8 +538,9 @@ textarea:focus-visible,
 /* Left Pane — Original Request */
 .original-pane {
   position: sticky;
-  top: 76px;
-  max-height: calc(100vh - 98px);
+  top: 88px;
+  max-height: calc(100vh - 108px);
+  align-self: start;
   display: flex;
   flex-direction: column;
 }
@@ -756,10 +757,10 @@ textarea:focus-visible,
   max-width: 48ch;
 }
 
-/* Analysis Item Cards — Structured Borders & Category Left Accents */
+/* Analysis Item Cards — Near-White (#FFFDF9) with Clean 1px Borders */
 .item-card {
-  border: 1.5px solid var(--border-subtle);
-  border-left: 4.5px solid var(--border-strong);
+  border: 1px solid var(--border-subtle);
+  border-left: 4px solid var(--border-strong);
   border-radius: var(--radius-md);
   padding: 1rem 1.15rem;
   background: var(--bg-surface);
@@ -771,12 +772,12 @@ textarea:focus-visible,
 }
 
 .item-card.card-confirmed {
-  border-color: rgba(30, 196, 124, 0.42);
+  border-color: rgba(30, 196, 124, 0.45);
   border-left-color: var(--confirmed-border);
 }
 
 .item-card.card-unclear {
-  border-color: rgba(217, 155, 24, 0.45);
+  border-color: rgba(217, 155, 24, 0.48);
   border-left-color: var(--unclear-border);
 }
 
@@ -787,7 +788,7 @@ textarea:focus-visible,
 }
 
 .item-card.card-missing {
-  border-color: rgba(255, 84, 120, 0.48);
+  border-color: rgba(100, 116, 139, 0.42);
   border-left-color: var(--missing-border);
 }
 
@@ -843,9 +844,15 @@ textarea:focus-visible,
 }
 
 .tag-badge.tag-pending {
-  background: var(--bg-surface-subtle);
-  color: var(--text-secondary);
-  border-color: var(--border-strong);
+  background: var(--pending-bg);
+  color: var(--pending-text);
+  border-color: var(--pending-border);
+}
+
+.card-missing .tag-badge.tag-pending {
+  background: var(--missing-bg);
+  color: var(--missing-text);
+  border-color: var(--missing-border-strong);
 }
 
 .tag-badge.tag-unclear {
@@ -893,12 +900,12 @@ textarea:focus-visible,
 
 .evidence-quote {
   margin: 0 0 0.6rem;
-  padding: 0.52rem 0.75rem;
+  padding: 0.55rem 0.78rem;
   border-radius: var(--radius-sm);
   background: var(--bg-surface-subtle);
   border: 1px solid var(--border-subtle);
   border-left: 3px solid var(--border-brand);
-  font-size: 0.85rem;
+  font-size: 0.86rem;
   color: var(--text-primary);
 }
 
@@ -910,12 +917,12 @@ textarea:focus-visible,
 
 .evidence-quote-label {
   display: block;
-  font-size: 0.69rem;
+  font-size: 0.71rem;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  color: var(--text-muted);
-  margin-bottom: 0.16rem;
+  color: var(--text-secondary);
+  margin-bottom: 0.18rem;
 }
 
 .card-explanation {
@@ -1045,9 +1052,9 @@ textarea:focus-visible,
 }
 
 .priority-pill {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-weight: 700;
-  padding: 0.16rem 0.52rem;
+  padding: 0.16rem 0.54rem;
   border-radius: var(--radius-sm);
   background: var(--accent-primary);
   color: var(--accent-on-primary);

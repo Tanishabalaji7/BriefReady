@@ -32,24 +32,24 @@ from app.services.analysis_pipeline import (
     synthesize_unclear_question_text,
 )
 
-# BriefReady Visual Identity
-NAVY = colors.HexColor("#010736")
-PERIWINKLE = colors.HexColor("#687EFF")
-STEEL_BLUE = colors.HexColor("#6D94C5")
-ICE_BLUE = colors.HexColor("#CBDCEB")
-SOFT_BEIGE = colors.HexColor("#FFF3E3")
-PALE_AQUA = colors.HexColor("#D5E8E6")
-WARM_CREAM = colors.HexColor("#FCF1D0")
+# BriefReady Visual Identity (Consistent Deep Burgundy, Mocha Cream & Cosmic Latte)
+NAVY = colors.HexColor("#4A1428")        # Brand primary: Deep Burgundy
+PERIWINKLE = colors.HexColor("#4A1428")  # Accent bar: Deep Burgundy
+STEEL_BLUE = colors.HexColor("#64748B")  # Neutral Slate for Missing & secondary tables
+ICE_BLUE = colors.HexColor("#E8D5C4")    # Mocha Cream dividers & header metadata
+SOFT_BEIGE = colors.HexColor("#FFF8E7")  # Cosmic Latte notice tint
+PALE_AQUA = colors.HexColor("#F5ECE2")   # Subtle warm mocha striping
+WARM_CREAM = colors.HexColor("#FFF8E7")
 
-TEXT_DARK = colors.HexColor("#0F172A")
-TEXT_MUTED = colors.HexColor("#475569")
-BORDER_SUBTLE = colors.HexColor("#CBD5E1")
-GREEN_TEXT = colors.HexColor("#166534")
-GREEN_BG = colors.HexColor("#ECFDF5")
-AMBER_TEXT = colors.HexColor("#92400E")
-AMBER_BG = colors.HexColor("#FFFBEB")
-RED_TEXT = colors.HexColor("#991B1B")
-RED_BG = colors.HexColor("#FEF2F2")
+TEXT_DARK = colors.HexColor("#240A14")
+TEXT_MUTED = colors.HexColor("#56303E")
+BORDER_SUBTLE = colors.HexColor("#D6C3B5")
+GREEN_TEXT = colors.HexColor("#123D2C")
+GREEN_BG = colors.HexColor("#E9FDF3")
+AMBER_TEXT = colors.HexColor("#513500")
+AMBER_BG = colors.HexColor("#FFF6DC")
+RED_TEXT = colors.HexColor("#5A0B1E")
+RED_BG = colors.HexColor("#FFE8EE")
 
 _FONT_CACHE: Tuple[str, str] | None = None
 
