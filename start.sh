@@ -11,3 +11,4 @@ exec "$ROOT_DIR/backend/.venv/bin/uvicorn" app.main:app \
   --app-dir "$ROOT_DIR/backend" \
   --host 127.0.0.1 \
   --port 8000
+

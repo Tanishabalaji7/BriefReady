@@ -210,7 +210,7 @@ BriefReady is configured for public deployment with zero hardcoded local paths a
   - Use the included `render.yaml` blueprint (or deploy `BriefReady/backend` with start command `uvicorn app.main:app --host 0.0.0.0 --port $PORT`).
   - Set environment variables on the host:
     - `GEMINI_API_KEY=<your-google-gemini-api-key>` (server-side secret only)
-    - `GEMINI_MODEL=gemini-2.5-flash`
+    - `GEMINI_MODEL=gemini-3.5-flash-lite`
     - `ALLOWED_ORIGINS=https://your-frontend-domain.vercel.app`
 - **Frontend (Vercel / Netlify / Cloudflare Pages)**:
   - Deploy `BriefReady/frontend` (includes `vercel.json`).
