@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 
-from fastapi import APIRouter, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
 from app.schemas.auth import (
     DemoInfoResponse,
@@ -16,6 +16,7 @@ from app.schemas.auth import (
     ResetPasswordPayload,
     ResetPasswordResponse,
     ResetTokenStatusResponse,
+    RestoreDemoResponse,
     UserResponse,
 )
 from app.services.auth_store import (
@@ -32,6 +33,7 @@ from app.services.auth_store import (
     get_demo_info,
     register_user,
     request_password_reset,
+    restore_demo_data,
     validate_password_reset_token,
     verify_session_token,
 )
@@ -84,6 +86,24 @@ def require_current_user(request: Request) -> UserResponse:
             detail="Not authenticated.",
         )
     return user
+
+
+@router.post(
+    "/demo/restore",
+    response_model=RestoreDemoResponse,
+    status_code=status.HTTP_200_OK,
+)
+def post_restore_demo_data(
+    current_user: UserResponse = Depends(require_current_user),
+) -> RestoreDemoResponse:
+    """Delete and re-seed the shared demo account's 3 sample analyses (demo account only)."""
+    if not current_user.is_demo:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Restore demo data is only available for the shared reviewer demo account.",
+        )
+    count = restore_demo_data()
+    return RestoreDemoResponse(restored=True, seeded_count=count)
 
 
 @router.get(

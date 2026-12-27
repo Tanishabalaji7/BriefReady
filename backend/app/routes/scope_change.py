@@ -132,16 +132,28 @@ def get_analysis_versions(
 )
 def get_analysis_versions_diff(
     record_id: str,
-    from_version: int = Query(..., ge=1),
-    to_version: int = Query(..., ge=1),
+    from_alias: int | None = Query(None, alias="from", ge=1),
+    to_alias: int | None = Query(None, alias="to", ge=1),
+    from_version: int | None = Query(None, ge=1),
+    to_version: int | None = Query(None, ge=1),
     current_user: UserResponse = Depends(require_current_user),
 ) -> VersionDiffResponse:
-    """Return added, removed, and changed items between two immutable versions."""
+    """Return added, removed, and changed items between two immutable versions.
+
+    Accepts `?from=a&to=b` (preferred) as well as `?from_version=a&to_version=b`.
+    """
+    resolved_from = from_alias if from_alias is not None else from_version
+    resolved_to = to_alias if to_alias is not None else to_version
+    if resolved_from is None or resolved_to is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Query parameters 'from' and 'to' (positive integers) are required.",
+        )
     try:
         return diff_versions(
             analysis_id=record_id,
-            from_version=from_version,
-            to_version=to_version,
+            from_version=resolved_from,
+            to_version=resolved_to,
             user_id=current_user.id,
         )
     except ScopeChangeNotFoundError as exc:

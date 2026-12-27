@@ -57,6 +57,19 @@ export async function getDemoAccountInfo() {
   }
 }
 
+export async function restoreDemoData() {
+  const response = await fetch(buildUrl('/api/auth/demo/restore'), {
+    method: 'POST',
+    credentials: 'include',
+    headers: { Accept: 'application/json' },
+  });
+  if (!response.ok) {
+    const msg = await parseErrorMessage(response, 'Unable to restore demo data.');
+    throw new Error(msg);
+  }
+  return response.json();
+}
+
 export async function registerAccount(email, password) {
   let response;
   try {
@@ -692,9 +705,9 @@ export async function diffAnalysisVersions(historyId, fromVersion, toVersion) {
     buildUrl(
       `/api/history/${encodeURIComponent(
         historyId
-      )}/versions/diff?from_version=${encodeURIComponent(
+      )}/versions/diff?from=${encodeURIComponent(
         fromVersion
-      )}&to_version=${encodeURIComponent(toVersion)}`
+      )}&to=${encodeURIComponent(toVersion)}`
     ),
     {
       method: 'GET',

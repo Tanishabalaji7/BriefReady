@@ -326,8 +326,13 @@ describe('Email + Password Login, Demo Banner, Left Sidebar & Per-User History',
     );
     expect(screen.getByTestId('forgot-password-link')).toBeInTheDocument();
     await waitFor(() => {
-      expect(screen.getByTestId('demo-info-banner')).toHaveTextContent(
-        'Examiner access: demo@briefready.test / DemoPassword123. Shared demo account: do not enter confidential information.'
+      const banner = screen.getByTestId('demo-info-banner');
+      expect(banner).toHaveTextContent('Reviewer access');
+      expect(banner).toHaveTextContent('demo@briefready.test');
+      expect(banner).toHaveTextContent('DemoPassword123');
+      expect(banner).toHaveTextContent('Enter as reviewer (one click)');
+      expect(banner).toHaveTextContent(
+        'Shared demo account: do not enter confidential information.'
       );
     });
 
@@ -553,5 +558,88 @@ describe('Email + Password Login, Demo Banner, Left Sidebar & Per-User History',
     expect(screen.getByTestId('reset-goto-login-link')).toHaveAttribute('href', '/');
 
     window.history.replaceState(null, '', '/');
+  });
+
+  it('supports one-click Reviewer access without typing, zero checkboxes on register, Restore demo data, and guest notice', async () => {
+    let activeUser = null;
+    const demoUser = {
+      id: 'demo-uid',
+      email: 'demo@briefready.app',
+      created_at: new Date().toISOString(),
+      is_demo: true,
+    };
+    const fetchMock = vi.fn(async (url, opts = {}) => {
+      const u = String(url);
+      const method = (opts.method || 'GET').toUpperCase();
+      if (u.includes('/api/auth/demo-info')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ enabled: true, email: 'demo@briefready.app', password: 'BriefReady2026!' }),
+        };
+      }
+      if (u.includes('/api/auth/me')) {
+        if (!activeUser) return { ok: false, status: 401, json: async () => ({ detail: 'Not authenticated.' }) };
+        return { ok: true, status: 200, json: async () => activeUser };
+      }
+      if (u.includes('/api/auth/login')) {
+        const body = JSON.parse(opts.body);
+        if (body.email === 'demo@briefready.app' && body.password === 'BriefReady2026!') {
+          activeUser = demoUser;
+          return { ok: true, status: 200, json: async () => demoUser };
+        }
+        return { ok: false, status: 401, json: async () => ({ detail: 'Wrong email or password.' }) };
+      }
+      if (u.includes('/api/auth/demo/restore') && method === 'POST') {
+        return { ok: true, status: 200, json: async () => ({ restored: true, seeded_count: 3 }) };
+      }
+      if (u.includes('/api/history')) {
+        return { ok: true, status: 200, json: async () => [] };
+      }
+      if (u.includes('/api/analyze')) {
+        return { ok: true, status: 200, json: async () => PORTFOLIO_ANALYSIS };
+      }
+      throw new Error(`Unhandled fetch: ${method} ${u}`);
+    });
+    global.fetch = fetchMock;
+    const user = userEvent.setup();
+
+    const { unmount } = render(<App />);
+
+    // Verify Register tab has zero checkboxes and zero OTP/code fields
+    await waitFor(() => {
+      expect(screen.getByTestId('enter-as-reviewer-btn')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('tab-register'));
+    expect(document.querySelectorAll('input[type="checkbox"]').length).toBe(0);
+    expect(screen.queryByPlaceholderText(/6-digit|verification code/i)).not.toBeInTheDocument();
+
+    // One-click Reviewer login with zero typing reaches workspace + Restore demo data button
+    await user.click(screen.getByTestId('enter-as-reviewer-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('history-sidebar')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('sidebar-user-email')).toHaveTextContent('demo@briefready.app');
+    expect(screen.getByTestId('restore-demo-data-btn')).toBeInTheDocument();
+
+    unmount();
+    activeUser = null;
+
+    // Guest mode shows the exact required hint for Clarification Link & scope comparison
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByTestId('continue-without-saving-btn')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('continue-without-saving-btn'));
+    await user.type(screen.getByTestId('request-textarea'), PORTFOLIO_TEXT);
+    await user.click(screen.getByTestId('analyze-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('guest-clarify-notice')).toHaveTextContent(
+        'Log in or use the reviewer demo to use history, the Clarification Link and scope comparison.'
+      );
+    });
+    expect(screen.getByTestId('guest-scope-notice')).toHaveTextContent(
+      'Log in or use the reviewer demo to use history, the Clarification Link and scope comparison.'
+    );
   });
 });

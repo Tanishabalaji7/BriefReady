@@ -79,7 +79,7 @@ HIDDEN_SCOPE_PATTERNS: list[tuple[re.Pattern[str], str, str, str]] = [
     (
         re.compile(
             r"\b(?:(?:product\s+)?search\s+(?:and\s+filter(?:ing)?|across\s+[A-Za-z0-9-]+|"
-            r"bar|feature|functionality|classes|products|filter)|site\s+search)\b",
+            r"bar|feature|functionality|capability|classes|products|filter)|site\s+search|full-?text\s+search)\b",
             re.IGNORECASE,
         ),
         "Search capability",
@@ -117,6 +117,12 @@ HIDDEN_SCOPE_PATTERNS: list[tuple[re.Pattern[str], str, str, str]] = [
         "Do you need standard web analytics tracking or custom in-app reporting dashboards?",
     ),
     (
+        re.compile(r"\bseamless\s+integrations?\b", re.IGNORECASE),
+        "Unspecified seamless integration scope",
+        "Seamless integration does not specify which external systems, data flows, sync frequency, or authentication methods are required.",
+        "Which external systems need to be integrated, and what data should flow between them?",
+    ),
+    (
         re.compile(r"\b(?:integrations?|api\s+integration|sync\s+with)\b", re.IGNORECASE),
         "Third-party system integration",
         "External integrations depend on API availability, authentication, rate limits, and error handling.",
@@ -142,10 +148,22 @@ SUBJECTIVE_PATTERNS: list[tuple[re.Pattern[str], str, str, str]] = [
         "Do you have brand guidelines or 2–3 reference websites matching the visual style you want?",
     ),
     (
-        re.compile(r"\bsimple\s+to\s+use\b|\beasy\s+to\s+use\b|\buser-?friendly\b", re.IGNORECASE),
+        re.compile(r"\buser-?friendly\b", re.IGNORECASE),
+        "User-friendly interface expectation is subjective",
+        "User-friendliness is subjective and no usability criteria are provided.",
+        "Are there specific accessibility, navigation, or usability expectations?",
+    ),
+    (
+        re.compile(r"\bintuitive\s+(?:design|interface|ui|ux|experience|navigation)\b", re.IGNORECASE),
+        "Intuitive design expectation is subjective",
+        "Intuitive design is subjective and no usability or navigation criteria are provided.",
+        "Are there specific navigation flows, accessibility goals, or reference designs that show the intuitive experience you expect?",
+    ),
+    (
+        re.compile(r"\bsimple\s+to\s+use\b|\beasy\s+to\s+use\b", re.IGNORECASE),
         "Usability should be simple and intuitive",
         "Usability expectations like 'simple to use' are subjective and need concrete user flows or accessibility goals.",
-        "Which key user journeys must be prioritized for simplicity, and are there example sites whose UX you like?",
+        "Are there specific accessibility, navigation, or usability expectations?",
     ),
     (
         re.compile(r"\bworks\s+perfectly\b|\bperfectly\b", re.IGNORECASE),
@@ -209,10 +227,32 @@ MISSING_METRIC_PATTERNS: list[tuple[re.Pattern[str], str, str, str]] = [
         "Which mobile devices, screen sizes, and browsers must the site be tested on before launch?",
     ),
     (
-        re.compile(r"\bhigh\s+performance\b|\bloads?\s+fast\b|\bfast\b|\blightweight\b", re.IGNORECASE),
+        re.compile(r"\b(?:work|run|operate|perform)s?\s+efficiently\b|\befficient(?:ly)?\b", re.IGNORECASE),
+        "Unquantified efficiency / performance expectation",
+        "No measurable performance expectations are specified.",
+        "What response time or performance target should the system meet?",
+    ),
+    (
+        re.compile(r"\b(?:highly\s+)?reliable\b|\bhigh\s+reliability\b", re.IGNORECASE),
+        "Unquantified reliability / uptime expectation",
+        "No uptime, availability, failover, or error-tolerance target is specified.",
+        "What uptime percentage, failover, or reliability target must the application meet?",
+    ),
+    (
+        re.compile(r"\b(?:highly\s+)?robust\b", re.IGNORECASE),
+        "Unquantified robustness expectation",
+        "Robustness is unquantified with no fault-tolerance, error-handling, or load criteria specified.",
+        "What load tolerance, recovery, or error-handling standards define a robust platform for you?",
+    ),
+    (
+        re.compile(
+            r"\b(?:optimal|peak|maximum|top|superior|excellent|high)\s+performance\b|"
+            r"\bloads?\s+(?:super\s+)?fast\b|\bfast\b|\blightweight\b",
+            re.IGNORECASE,
+        ),
         "Unquantified performance requirement",
-        "Performance goals require measurable targets (e.g., page load time, Lighthouse score, or concurrent users).",
-        "Are there specific performance targets (such as page load time or expected traffic volume)?",
+        "No measurable performance expectations (response time, throughput, or page load target) are specified.",
+        "What response time or performance target should the system meet?",
     ),
     (
         re.compile(r"\baffordable\b|\bcheap\b|\bbudget-?friendly\b|\blow\s+cost\b|\breasonable\s+price\b", re.IGNORECASE),
@@ -223,8 +263,8 @@ MISSING_METRIC_PATTERNS: list[tuple[re.Pattern[str], str, str, str]] = [
     (
         re.compile(r"\bscalable\b|\bhigh\s+traffic\b|\blots\s+of\s+users\b|\bmany\s+users\b", re.IGNORECASE),
         "Unquantified scale / capacity requirement",
-        "Scalability needs expected user numbers, data volume, or growth targets to size architecture appropriately.",
-        "How many concurrent users or monthly visitors should the system support at launch and over the next year?",
+        "No expected user capacity, traffic volume, or scaling target is specified.",
+        "What number of concurrent users or expected traffic should the application support?",
     ),
     (
         re.compile(r"\bgood\s+seo\b|\bseo-?friendly\b", re.IGNORECASE),
@@ -305,6 +345,81 @@ _WEB_PROJECT_RE = re.compile(
     r"e-?commerce|portfolio|portal|webpage|homepage|launch(?:ing|ed)?|go(?:ing)?\s+live)\b",
     re.IGNORECASE,
 )
+
+_EXPLICIT_WEB_UI_RE = re.compile(
+    r"\b(?:website|web\s+app|web\s+application|landing\s+page|online\s+store|"
+    r"e-?commerce|portfolio|portal|webpage|homepage|frontend|front-?end|user\s+interface|\bui\b|dashboard|mobile\s+app)\b",
+    re.IGNORECASE,
+)
+
+_BACKEND_ONLY_SIGNAL_RE = re.compile(
+    r"\b(?:backend[- ]?only|back[- ]?end\s+(?:service|api|system)|rest\s+api|rest\s+endpoints?|"
+    r"graphql\s+api|api[- ]?only|microservice|python\s+script|cli\s+tool|command[- ]?line\s+tool|"
+    r"background\s+worker|cron\s+job|webhook\s+service|etl\s+pipeline|data\s+pipeline|api\s+service)\b",
+    re.IGNORECASE,
+)
+
+_EXISTING_WEBSITE_RE = re.compile(
+    r"\b(?:already\s+have\s+a\s+(?:website|site|store|portal)|"
+    r"(?:our|my|the)\s+(?:existing|current|old|live)\s+(?:website|site|store|portal)|"
+    r"do\s+not\s+need\s+a\s+new\s+(?:website|site)|don't\s+need\s+a\s+new\s+(?:website|site)|"
+    r"on\s+our\s+existing\s+(?:website|site))\b",
+    re.IGNORECASE,
+)
+
+_REBUILD_SITE_OVERRIDE_RE = re.compile(
+    r"\b(?:rebuild|redesign|replace|revamp|remake|overhaul|build\s+a\s+new\s+(?:website|site))\b",
+    re.IGNORECASE,
+)
+
+_EXISTING_INFRA_RE = re.compile(
+    r"\b(?:hosting|hosted\s+on|vercel|netlify|aws|gcp|google\s+cloud|azure|cloudflare|"
+    r"shopify|wordpress|squarespace|heroku|render|digitalocean|hostinger|godaddy|bluehost|"
+    r"on-?prem(?:ise|ises)?|existing\s+(?:aws|cloud|server|servers|infrastructure|cluster|hosting)|"
+    r"our\s+(?:aws|gcp|azure|kubernetes|docker|cloud|server|servers|infrastructure))\b",
+    re.IGNORECASE,
+)
+
+_EXISTING_DOMAIN_RE = re.compile(r"\b(?:domain|dns)\b", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class ProjectContext:
+    """Context flags derived from the client request so Missing decisions stay relevant."""
+
+    is_web_project: bool
+    is_existing_website: bool
+    is_backend_only: bool
+    has_existing_infrastructure: bool
+    has_existing_domain: bool
+
+
+def detect_project_context(text: str) -> ProjectContext:
+    """Classify high-level project context (new website, existing website, backend-only, existing infra)."""
+    has_web_signal = bool(_WEB_PROJECT_RE.search(text))
+    has_explicit_ui = bool(_EXPLICIT_WEB_UI_RE.search(text))
+    has_backend_signal = bool(_BACKEND_ONLY_SIGNAL_RE.search(text))
+    explicitly_no_frontend = bool(
+        re.search(r"\b(?:no\s+(?:frontend|front-?end|ui|website)|backend[- ]?only|api[- ]?only)\b", text, re.IGNORECASE)
+    )
+    is_backend_only = has_backend_signal and (explicitly_no_frontend or not has_explicit_ui)
+
+    negated_new_site = bool(
+        re.search(r"\b(?:do\s+not|don't|dont)\s+need\s+a\s+new\s+(?:website|site)\b", text, re.IGNORECASE)
+    )
+    is_existing_website = bool(_EXISTING_WEBSITE_RE.search(text)) and (
+        negated_new_site or not bool(_REBUILD_SITE_OVERRIDE_RE.search(text))
+    )
+    has_existing_infra = bool(_EXISTING_INFRA_RE.search(text))
+    has_existing_domain = bool(_EXISTING_DOMAIN_RE.search(text))
+
+    return ProjectContext(
+        is_web_project=has_web_signal and not is_backend_only,
+        is_existing_website=is_existing_website,
+        is_backend_only=is_backend_only,
+        has_existing_infrastructure=has_existing_infra,
+        has_existing_domain=has_existing_domain,
+    )
 
 
 @dataclass
@@ -668,6 +783,26 @@ def _extract_confirmed_items(text: str, unclear_spans: list[tuple[int, int]]) ->
         phrase = _clean_phrase(match.group(1))
         add_if_valid("Contact form that emails the client", phrase)
 
+    # Pattern 3c: Explicit CSV reports/exports, analytics dashboards, online appointment booking, and backend APIs
+    explicit_artifact_re = re.compile(
+        r"\b("
+        r"csv\s+(?:exports?|reports?|sales\s+reports?|downloads?)|"
+        r"export\s+(?:data\s+|reports?\s+)?to\s+csv|"
+        r"(?:analytics|reporting|sales|admin|executive)?\s*dashboards?|"
+        r"online\s+appointment\s+booking|"
+        r"(?:fastapi|rest|graphql|backend)\s+(?:api|microservice|service)(?:\s+with\s+[^.!?\n,;]{3,45})?"
+        r")\b",
+        re.IGNORECASE,
+    )
+    for match in explicit_artifact_re.finditer(text):
+        if _is_negated_or_existing(match.start()):
+            continue
+        phrase = _clean_phrase(match.group(1))
+        if any(phrase.lower() in existing_phrase.lower() for _, existing_phrase in confirmed):
+            continue
+        req = phrase[0].upper() + phrase[1:]
+        add_if_valid(req, phrase)
+
     # Pattern 4: Generic explicit need fallback if nothing matched yet
     if not confirmed:
         fallback_need_re = re.compile(
@@ -700,7 +835,7 @@ _PROMISE_SUBJECT_RE = (
     r"(?P<subj>"
     r"I'll|[Ww]e'll|[Tt]hey'll|[Hh]e'll|[Ss]he'll|"
     r"(?:I|[Ww]e|[Hh]e|[Ss]he|[Tt]hey)\s+will|"
-    r"(?:[Mm]y|[Oo]ur|[Tt]he)\s+(?P<role>[A-Za-z]{2,20}(?:\s+[A-Za-z]{2,20})?)\s+will|"
+    r"(?:[Mm]y|[Oo]ur|[Tt]he)\s+(?P<role>[A-Za-z]{2,20}(?:\s+[A-Za-z]{2,20}){0,2})\s+will|"
     r"(?P<name>[A-Z][a-z]{1,24})\s+will"
     r")"
 )
@@ -715,7 +850,7 @@ _GENERIC_PROMISE_PATTERNS: list[re.Pattern[str]] = [
     re.compile(
         r"\b(?:the\s+(?:[a-z]+\s+){0,2}(?:address|email|link|url|details?|list|files?|assets?|"
         r"credentials?|domain|copy|content|photos?|images?|logo|info|information))\s+"
-        r"(?:that\s+)?(?:(?P<rel_subj>I|we|he|she|they|(?:my|our|the)\s+[a-z]{2,24}|[A-Z][a-z]{1,24})\s+"
+        r"(?:that\s+)?(?:(?P<rel_subj>I|we|he|she|they|(?:my|our|the)\s+[a-z]{2,24}(?:\s+[a-z]{2,24})?|[A-Z][a-z]{1,24})\s+"
         r"(?:(?:will|'ll)\s+)?"
         r"(?:share(?:\s+with)?|send|provide|give|email|confirm|forward)(?:\s+(?:you|us))?)\b",
         re.IGNORECASE,
@@ -738,6 +873,12 @@ _GENERIC_PROMISE_PATTERNS: list[re.Pattern[str]] = [
 def _classify_promise_phrase(phrase: str) -> tuple[str, str, str]:
     """Build (requirement, explanation, focused_question) generically from a promise phrase."""
     lower = phrase.lower()
+    if any(k in lower for k in ("credential", "api key", "secret", "token", "access")):
+        return (
+            "System credentials or access pending delivery",
+            "Integration setup and testing are blocked until the promised credentials or access details are provided.",
+            "Which system credentials or access details are needed, and when will they be shared?",
+        )
     if any(k in lower for k in ("email", "address")) and not any(k in lower for k in ("brand", "logo", "photo", "list", "domain")):
         return (
             "Recipient email address pending client input",
@@ -834,9 +975,10 @@ def _extract_missing_decisions(
     *,
     has_visual_subjective_unclear: bool = False,
 ) -> list[tuple[str, str, str]]:
-    """Return neutral, single-decision missing items without assuming industry conventions."""
+    """Return neutral, context-aware, single-decision missing items without assuming industry conventions."""
     lower = text.lower()
-    is_web_project = bool(_WEB_PROJECT_RE.search(text))
+    ctx = detect_project_context(text)
+    is_new_web_project = ctx.is_web_project and not ctx.is_existing_website and not ctx.is_backend_only
     missing: list[tuple[str, str, str]] = []
 
     # 1. Project budget (only when no explicit INR or international budget is present)
@@ -849,8 +991,8 @@ def _extract_missing_decisions(
             )
         )
 
-    # 2. Required website pages (only for web projects when pages aren't explicitly listed)
-    if is_web_project:
+    # 2. Required website pages (only for NEW web projects when pages aren't explicitly listed)
+    if is_new_web_project:
         if not re.search(
             r"\b(?:\d+-?page|pages?\s*:|home\s*,\s*about|home\s+page|about\s+page|contact\s+page|sitemap)\b",
             lower,
@@ -864,7 +1006,7 @@ def _extract_missing_decisions(
             )
 
     # 3. Neutral core functionality scope (never assume booking/payments/schedules for studios or shops)
-    if is_web_project:
+    if is_new_web_project:
         has_explicit_interactivity = bool(
             re.search(
                 r"\b(?:static\s+only|informational\s+only|brochure\s+site|contact\s+form|"
@@ -895,13 +1037,9 @@ def _extract_missing_decisions(
                 )
             )
 
-    # 5. Hosting & Domain when relevant to a web/launch project (cap priority: pages, hosting, domain/DNS, content, maintenance)
-    if is_web_project:
-        if not re.search(
-            r"\b(?:hosting|vercel|netlify|aws|cloudflare|shopify|wordpress|squarespace|"
-            r"heroku|render|digitalocean|hostinger|godaddy|bluehost)\b",
-            lower,
-        ):
+    # 5. Hosting & Domain ONLY for new web/launch projects (never for existing sites or backend-only APIs)
+    if is_new_web_project:
+        if not ctx.has_existing_infrastructure:
             missing.append(
                 (
                     "Website hosting",
@@ -910,7 +1048,7 @@ def _extract_missing_decisions(
                 )
             )
 
-        if not re.search(r"\b(?:domain|dns)\b", lower):
+        if not ctx.has_existing_domain:
             missing.append(
                 (
                     "Domain name and DNS",
@@ -918,9 +1056,27 @@ def _extract_missing_decisions(
                     "Do you already own a domain name, and who will manage its DNS?",
                 )
             )
+    elif ctx.is_backend_only:
+        # Context-appropriate backend Missing items (never frontend/pages/domain)
+        if not ctx.has_existing_infrastructure:
+            missing.append(
+                (
+                    "Deployment environment",
+                    "Knowing where the backend service will run determines packaging, environment setup, and deployment effort.",
+                    "Where should this backend service be deployed (for example, your existing cloud account or a managed server)?",
+                )
+            )
+        if not re.search(r"\b(?:auth|api\s+key|jwt|oauth|token|internal\s+network|public\s+api)\b", lower):
+            missing.append(
+                (
+                    "API authentication method",
+                    "Leaving authentication unspecified can delay security setup and integration testing.",
+                    "How should callers authenticate with the API (for example, API keys, OAuth, or internal network only)?",
+                )
+            )
 
-    # 6. Content ownership (skip if client already said they'll send content/photos)
-    if not re.search(
+    # 6. Content ownership (skip for backend-only projects, existing-site speed/fix tasks, or if client already sends content)
+    if not ctx.is_backend_only and not ctx.is_existing_website and not re.search(
         r"\b(?:send\s+(?:the\s+|our\s+|my\s+)?(?:content|copy|photos?)|provide\s+(?:the\s+)?content|copywriting)\b",
         lower,
     ):
@@ -932,9 +1088,14 @@ def _extract_missing_decisions(
             )
         )
 
-    # 7. Design direction (skip if logo/brand already stated or covered by visual subjective adjectives)
-    if not has_visual_subjective_unclear and not re.search(
-        r"\b(?:logo|brand(?:\s+guide|ing)?|figma|mockup|wireframe|design\s+system)\b", lower
+    # 7. Design direction (skip for backend-only, existing sites, or when logo/brand or visual subjective adjectives already exist)
+    if (
+        not ctx.is_backend_only
+        and not ctx.is_existing_website
+        and not has_visual_subjective_unclear
+        and not re.search(
+            r"\b(?:logo|brand(?:\s+guide|ing)?|figma|mockup|wireframe|design\s+system)\b", lower
+        )
     ):
         missing.append(
             (
@@ -950,7 +1111,7 @@ def _extract_missing_decisions(
             (
                 "Post-launch maintenance",
                 "Unclear ownership of post-launch updates can cause unexpected ongoing support expectations.",
-                "Who will handle content updates and technical maintenance after launch?",
+                "Who will handle updates and technical maintenance after delivery?",
             )
         )
 
@@ -1164,7 +1325,10 @@ def analyze_with_fallback(text: str) -> RawAnalysisOutput:
                     explanation=explanation,
                 )
             )
-            is_visual = bool(re.search(_VISUAL_ADJ_WORD, phrase, re.IGNORECASE))
+            is_usability_phrase = bool(
+                re.search(r"\b(?:user-?friendly|intuitive\s+(?:design|interface|ui|ux|experience|navigation)|simple\s+to\s+use|easy\s+to\s+use)\b", phrase, re.IGNORECASE)
+            )
+            is_visual = bool(re.search(_VISUAL_ADJ_WORD, phrase, re.IGNORECASE)) and not is_usability_phrase
             if is_visual:
                 has_visual_subjective = True
                 visual_adj_ids.append(item_id)

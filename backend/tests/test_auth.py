@@ -452,3 +452,58 @@ def test_password_reset_email_link_end_to_end_single_use_and_rate_limit(monkeypa
         assert client.post("/api/auth/forgot-password", json={"email": "resetuser@test.com"}).status_code == 200
         assert client.post("/api/auth/forgot-password", json={"email": "resetuser@test.com"}).status_code == 200
         assert client.post("/api/auth/forgot-password", json={"email": "resetuser@test.com"}).status_code == 429
+
+
+def test_reviewer_demo_seed_clarification_link_restore_concurrent_logins_and_rate_limit(monkeypatch):
+    monkeypatch.setenv("DEMO_EMAIL", "demo@briefready.app")
+    monkeypatch.setenv("DEMO_PASSWORD", "BriefReady2026!")
+
+    init_demo_account()
+
+    # Demo email is NOT locked out after 5 wrong attempts (higher cap for shared demo account)
+    probe = TestClient(app)
+    for _ in range(7):
+        r = probe.post(
+            "/api/auth/login",
+            json={"email": "demo@briefready.app", "password": "WrongPassword99!"},
+        )
+        assert r.status_code == 401
+
+    # Two concurrent reviewers can both log into the demo account simultaneously
+    rev1 = TestClient(app)
+    rev2 = TestClient(app)
+    l1 = rev1.post("/api/auth/login", json={"email": "demo@briefready.app", "password": "BriefReady2026!"})
+    l2 = rev2.post("/api/auth/login", json={"email": "demo@briefready.app", "password": "BriefReady2026!"})
+    assert l1.status_code == 200 and l1.json()["is_demo"] is True
+    assert l2.status_code == 200 and l2.json()["is_demo"] is True
+    assert rev1.get("/api/auth/me").status_code == 200
+    assert rev2.get("/api/auth/me").status_code == 200
+
+    # Portfolio analysis has 2 approved items (budget & deadline) + active sample clarification link
+    items = rev1.get("/api/history").json()
+    assert len(items) == 3
+    portfolio = next(i for i in items if "Portfolio" in i["title"])
+    assert portfolio["approved_count"] == 2
+    rec = rev1.get(f"/api/history/{portfolio['id']}").json()
+    sample_path = rec["approvals_json"].get("sample_clarify_path")
+    assert sample_path and sample_path.startswith("/c/")
+    sample_token = sample_path.split("/c/", 1)[1]
+
+    # Sample client page loads with NO login
+    public_view = TestClient(app).get(f"/api/public/clarify/{sample_token}")
+    assert public_view.status_code == 200
+    assert len(public_view.json()["questions"]) >= 1
+
+    # Non-demo user CANNOT call /api/auth/demo/restore (403)
+    regular = TestClient(app)
+    reg_u = regular.post("/api/auth/register", json={"email": "normal@test.com", "password": "StrongPassword123!"})
+    assert reg_u.status_code == 201 and reg_u.json()["is_demo"] is False
+    assert regular.post("/api/auth/demo/restore").status_code == 403
+
+    # Demo user deletes an analysis, then calls Restore demo data -> 3 fresh analyses restored
+    assert rev1.delete(f"/api/history/{portfolio['id']}").status_code == 200
+    assert len(rev1.get("/api/history").json()) == 2
+    restored = rev1.post("/api/auth/demo/restore")
+    assert restored.status_code == 200
+    assert restored.json()["restored"] is True
+    assert len(rev1.get("/api/history").json()) == 3

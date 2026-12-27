@@ -71,6 +71,14 @@ class UserResponse(BaseModel):
     id: str
     email: str
     created_at: str
+    is_demo: bool = False
+
+
+class RestoreDemoResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    restored: bool = True
+    seeded_count: int = 3
 
 
 class LogoutResponse(BaseModel):

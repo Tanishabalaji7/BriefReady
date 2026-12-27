@@ -7,6 +7,7 @@ import {
   Loader2,
   LogOut,
   Plus,
+  RotateCcw,
   Search,
   Trash2,
   X,
@@ -17,6 +18,7 @@ import {
   duplicateHistoryItem,
   exportHistoryPdf,
   listHistory,
+  restoreDemoData,
 } from '../services/api';
 
 function escapeRegExp(str) {
@@ -86,6 +88,7 @@ export function HistorySidebar({
   onDuplicatedItem,
   onDeletedHistoryId,
   onClearedAllHistory,
+  onRestoredDemoData,
 }) {
   const [searchInput, setSearchInput] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
@@ -205,6 +208,23 @@ export function HistorySidebar({
       onClearedAllHistory();
     } catch (err) {
       setError(err?.message || 'Failed to clear history.');
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
+  const handleRestoreDemoData = async () => {
+    setBusyActionId('restore-demo');
+    setError('');
+    try {
+      await restoreDemoData();
+      const updatedList = await listHistory(debouncedQuery);
+      setItems(Array.isArray(updatedList) ? updatedList : []);
+      if (onRestoredDemoData) {
+        onRestoredDemoData();
+      }
+    } catch (err) {
+      setError(err?.message || 'Failed to restore demo data.');
     } finally {
       setBusyActionId(null);
     }
@@ -497,8 +517,31 @@ export function HistorySidebar({
           )}
         </div>
 
-        {/* Footer: Clear all history */}
-        <div className="history-drawer-footer">
+        {/* Footer: Restore demo data (demo account only) + Clear all history */}
+        <div className="history-drawer-footer" style={{ flexDirection: 'column', gap: '0.45rem' }}>
+          {user?.is_demo && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              style={{ width: '100%' }}
+              onClick={handleRestoreDemoData}
+              disabled={busyActionId === 'restore-demo'}
+              data-testid="restore-demo-data-btn"
+            >
+              {busyActionId === 'restore-demo' ? (
+                <>
+                  <Loader2 size={14} className="spin" aria-hidden="true" />
+                  Restoring demo data...
+                </>
+              ) : (
+                <>
+                  <RotateCcw size={14} aria-hidden="true" />
+                  Restore demo data
+                </>
+              )}
+            </button>
+          )}
+
           {!confirmClearAll ? (
             <button
               type="button"

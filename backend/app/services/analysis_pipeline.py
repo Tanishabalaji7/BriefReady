@@ -19,6 +19,7 @@ from app.schemas.analysis import (
 from app.services.fallback_analyzer import (
     analyze_with_fallback,
     detect_pending_dependency_promises,
+    detect_project_context,
 )
 from app.services.gemini_analyzer import GeminiAnalysisError, analyze_with_gemini
 from app.services.verification_auditor import run_second_pass_verification
@@ -29,6 +30,7 @@ logger = logging.getLogger(__name__)
 
 MAX_MISSING_ITEMS = 5
 MAX_QUESTIONS = 11
+RULES_VERSION = "v2.2"
 
 # Web/launch detection for automatic Hosting & Domain/DNS Missing Decisions
 _WEB_LAUNCH_TRIGGER_RE = re.compile(
@@ -383,12 +385,34 @@ def _normalize_missing_items(
     seen_text_keys: dict[str, int] = {}
     all_raw_missing_ids: set[str] = {item.id for item in raw_missing if item.id}
     budget_explicit = has_explicit_budget(original_text)
+    project_ctx = detect_project_context(original_text)
+
+    _BACKEND_IRRELEVANT_GROUPS = {"pages", "domain", "design_direction", "functionality", "seo"}
+    _BACKEND_IRRELEVANT_TEXT_RE = re.compile(
+        r"\b(?:frontend|front-?end|website\s+pages?|ui\s+design|visual\s+design|brand(?:ing)?|logo|"
+        r"domain\s+name|dns|browser\s+support|responsive\s+layout)\b",
+        re.IGNORECASE,
+    )
 
     for raw_item in raw_missing:
         parts = _split_combined_decision(raw_item.decision)
         for idx, part_decision in enumerate(parts):
             orig_id = raw_item.id if idx == 0 else None
             canonical = _canonical_missing_group(part_decision, raw_item.why_it_matters)
+
+            # Context guard: drop irrelevant frontend/pages/domain items on backend-only requests
+            if project_ctx.is_backend_only:
+                if (canonical and canonical[0] in _BACKEND_IRRELEVANT_GROUPS) or _BACKEND_IRRELEVANT_TEXT_RE.search(part_decision):
+                    continue
+            # Context guard: drop redundant hosting/domain Missing items when already stated or existing site
+            if canonical and canonical[0] == "hosting" and (
+                project_ctx.has_existing_infrastructure or project_ctx.is_existing_website
+            ):
+                continue
+            if canonical and canonical[0] == "domain" and (
+                project_ctx.has_existing_domain or project_ctx.is_existing_website
+            ):
+                continue
 
             if canonical is not None:
                 group_key, canonical_label = canonical
@@ -437,22 +461,12 @@ def _normalize_missing_items(
         group_to_index["budget"] = 0
 
     # Ensure Required website pages, Website hosting & Domain name and DNS appear as Missing Decisions
-    # (one each) whenever the request mentions launching, going live, or a website and does not state them,
-    # excluding existing-site speed/maintenance requests and backend-only API/microservice/script requests.
+    # (one each) ONLY for NEW web/launch projects — never for existing websites or backend-only projects.
     should_inject_web_missing = (
         ensure_web_launch_missing
-        and bool(_WEB_LAUNCH_TRIGGER_RE.search(original_text))
-        and not (
-            _NON_NEW_SITE_OR_API_ONLY_RE.search(original_text)
-            and not (
-                _REBUILD_OVERRIDE_RE.search(original_text)
-                and not re.search(r"\b(?:do\s+not|don't)\s+need\s+a\s+new\s+(?:website|site)\b", original_text, re.IGNORECASE)
-            )
-            and (
-                not _EXPLICIT_WEB_NOUN_RE.search(original_text)
-                or re.search(r"\balready\s+have\s+a\s+(?:website|site)\b", original_text, re.IGNORECASE)
-            )
-        )
+        and project_ctx.is_web_project
+        and not project_ctx.is_existing_website
+        and not project_ctx.is_backend_only
     )
     if should_inject_web_missing:
         if "pages" not in group_to_index and not re.search(
@@ -469,7 +483,7 @@ def _normalize_missing_items(
                     "pages",
                 ]
             )
-        if "hosting" not in group_to_index and not _HOSTING_STATED_RE.search(original_text):
+        if "hosting" not in group_to_index and not project_ctx.has_existing_infrastructure:
             group_to_index["hosting"] = len(deduped)
             deduped.append(
                 [
@@ -479,7 +493,7 @@ def _normalize_missing_items(
                     "hosting",
                 ]
             )
-        if "domain" not in group_to_index and not _DOMAIN_STATED_RE.search(original_text):
+        if "domain" not in group_to_index and not project_ctx.has_existing_domain:
             group_to_index["domain"] = len(deduped)
             deduped.append(
                 [
@@ -582,8 +596,14 @@ def synthesize_unclear_question_text(
             return f'What exact calendar date do you need delivery completed by (instead of "{phrase}")?'
         if any(k in combined for k in ("phone", "mobile", "device", "screen", "tablet", "responsive")):
             return "Which mobile devices, screen sizes, and browsers must the site be tested on before launch?"
-        if any(k in combined for k in ("fast", "performance", "speed", "load")):
-            return "Do you have a specific page-load speed or traffic target the solution must meet?"
+        if any(k in combined for k in ("scalable", "scalability", "capacity", "high traffic", "concurrent")):
+            return "What number of concurrent users or expected traffic should the application support?"
+        if any(k in combined for k in ("reliable", "reliability", "uptime", "availability", "failover")):
+            return "What uptime percentage, failover, or reliability target must the application meet?"
+        if "robust" in combined:
+            return "What load tolerance, recovery, or error-handling standards define a robust platform for you?"
+        if any(k in combined for k in ("efficient", "fast", "performance", "speed", "load")):
+            return "What response time or performance target should the system meet?"
         if any(k in combined for k in ("affordable", "cheap", "budget")):
             return "What is your target budget range for this project?"
         return f'What exact number, target, or deadline defines "{phrase}"?'
@@ -593,15 +613,19 @@ def synthesize_unclear_question_text(
         if any(k in combined for k in ("login", "account", "auth")):
             return "Who needs to log in (customers, staff, or admin), and what should they access?"
         if any(k in combined for k in ("booking", "book", "appointment", "reservation")):
-            return "What booking rules are required (such as class capacity, cancellations, or calendar sync)?"
+            return "What booking rules are required (such as capacity, time slots, cancellations, or calendar sync)?"
         if any(k in combined for k in ("payment", "pay", "checkout")):
             return "Which payment provider and payment methods (such as UPI, cards, or bank transfer) should be integrated?"
+        if any(k in combined for k in ("integration", "sync with", "seamless")):
+            return "Which external systems need to be integrated, and what data should flow between them?"
         if any(k in combined for k in ("cms", "manage")):
             return "Who will manage site updates, and which records do they need to edit?"
         if "search" in combined:
             return "What items should users be able to search and filter by?"
         return f'Which exact features should be included in "{phrase}" for this first release?'
     if tag == "Pending Dependency":
+        if any(k in combined for k in ("credential", "api key", "secret", "token", "access")):
+            return "Which system credentials or access details are needed, and when will they be shared?"
         if any(k in combined for k in ("email", "address", "contact")):
             return "Which email address should contact-form messages go to?"
         if "domain" in combined:
@@ -610,10 +634,14 @@ def synthesize_unclear_question_text(
             return f'In what format will the files mentioned in "{phrase}" be provided?'
         return f'What exact details will be provided for "{phrase}"?'
     # Subjective Adjective
+    if any(k in combined for k in ("user-friendly", "user friendly", "simple to use", "easy to use")):
+        return "Are there specific accessibility, navigation, or usability expectations?"
+    if any(k in combined for k in ("intuitive design", "intuitive interface", "intuitive ui", "intuitive ux", "intuitive navigation")):
+        return "Are there specific navigation flows, accessibility goals, or reference designs that show the intuitive experience you expect?"
     if _VISUAL_SUBJECTIVE_RE.search(combined):
         return f'Do you have brand guidelines or 2–3 reference examples matching the "{phrase}" style you want?'
-    if any(k in combined for k in ("simple to use", "easy to use", "user-friendly", "intuitive")):
-        return "Which main user task should be the fastest and easiest to complete?"
+    if "intuitive" in combined:
+        return "Are there specific accessibility, navigation, or usability expectations?"
     if "perfect" in combined:
         return "Which devices, browsers, and acceptance checks must we test against before launch sign-off?"
     return f'Can you share an example or concrete preference showing what "{phrase}" means to you?'
@@ -659,14 +687,80 @@ def synthesize_missing_question_text(decision: str, why_it_matters: str = "") ->
     return f"What specific setup or preference do you want for {clean_topic}?"
 
 
+def _question_semantic_topic(q_text: str) -> Optional[str]:
+    """Identify high-confidence semantic question buckets for duplicate detection."""
+    low = q_text.lower()
+    if re.search(r"\b(?:budget\s+range|target\s+budget|how\s+much.*(?:spend|budget))\b", low) and "vs." not in low:
+        return "budget"
+    if re.search(r"\b(?:brand\s+guidelines|reference\s+websites|reference\s+examples|logo,\s*colours)\b", low):
+        return "visual_style"
+    if re.search(r"\b(?:hosting\s+provider|where\s+should\s+the\s+site\s+be\s+hosted)\b", low):
+        return "hosting"
+    if re.search(r"\b(?:own\s+a\s+domain|domain\s+name.*dns|manage\s+its\s+dns)\b", low):
+        return "domain"
+    if re.search(r"\b(?:response\s+time\s+or\s+performance|page-?load\s+speed|performance\s+target)\b", low):
+        return "performance"
+    if re.search(r"\b(?:concurrent\s+users|expected\s+traffic|scaling\s+target)\b", low):
+        return "scalability"
+    if re.search(r"\b(?:uptime\s+percentage|reliability\s+target|failover)\b", low):
+        return "reliability"
+    if re.search(r"\b(?:accessibility,\s*navigation|usability\s+expectations)\b", low):
+        return "usability"
+    return None
+
+
 def _is_near_duplicate_question(q1: str, q2: str) -> bool:
-    """Return True if two questions ask for essentially the same answer."""
+    """Return True if two questions ask for essentially the same decision/answer."""
+    s1 = _question_semantic_topic(q1)
+    s2 = _question_semantic_topic(q2)
+    if s1 is not None and s1 == s2:
+        return True
     t1 = {w for w in _WORD_RE.findall(q1.lower()) if w not in _Q_STOP_WORDS}
     t2 = {w for w in _WORD_RE.findall(q2.lower()) if w not in _Q_STOP_WORDS}
     if not t1 or not t2:
         return False
     overlap = len(t1 & t2) / min(len(t1), len(t2))
-    return overlap >= 0.72
+    return overlap >= 0.65
+
+
+def validate_question_quality(
+    questions: list[ClarificationQuestion],
+    open_ids: set[str],
+) -> dict[str, object]:
+    """Validate clarification questions for linkage, non-duplication, specificity, and actionability."""
+    unlinked_ids: list[str] = []
+    template_ids: list[str] = []
+    duplicate_pairs: list[tuple[str, str]] = []
+    weak_reason_ids: list[str] = []
+    non_question_ids: list[str] = []
+
+    for idx, q in enumerate(questions):
+        links = set(q.related_item_ids)
+        if q.related_item_id:
+            links.add(q.related_item_id)
+        if not (links & open_ids):
+            unlinked_ids.append(q.id)
+        if _TEMPLATE_QUESTION_RE.search(q.question):
+            template_ids.append(q.id)
+        if not q.question.strip().endswith("?"):
+            non_question_ids.append(q.id)
+        if _is_weak_reason(q.reason):
+            weak_reason_ids.append(q.id)
+        for prev in questions[:idx]:
+            if q.category.lower() == "contradiction" and prev.category.lower() == "contradiction":
+                if _is_near_duplicate_question(q.question, prev.question):
+                    duplicate_pairs.append((prev.id, q.id))
+            elif _is_near_duplicate_question(q.question, prev.question):
+                duplicate_pairs.append((prev.id, q.id))
+
+    return {
+        "valid": not (unlinked_ids or template_ids or duplicate_pairs or weak_reason_ids or non_question_ids),
+        "unlinked_ids": unlinked_ids,
+        "template_ids": template_ids,
+        "duplicate_pairs": duplicate_pairs,
+        "weak_reason_ids": weak_reason_ids,
+        "non_question_ids": non_question_ids,
+    }
 
 
 def _is_weak_reason(reason: str) -> bool:
@@ -1240,6 +1334,9 @@ def verify_and_normalize_analysis(
                 continue
             ev = original_text[u.start : u.end]
             ev_low = ev.lower()
+            # Never auto-promote vague quality/unspecified integration phrases (e.g. "seamless integration") into Confirmed
+            if re.search(r"\bseamless\s+integrations?\b", ev_low):
+                continue
             if "book" in ev_low and "pay" in ev_low:
                 c_req = f"Students should be able to {ev}" if "students" in clause_prefix else _smart_capitalize(ev)
             else:
@@ -1629,8 +1726,32 @@ def verify_and_normalize_analysis(
             )
         )
 
+    # Final duplicate-question consolidation pass (covers both raw and synthesized questions)
+    deduped_questions: list[ClarificationQuestion] = []
+    for q in normalized_questions:
+        merged = False
+        for idx_ex, ex in enumerate(deduped_questions):
+            # Never merge distinct contradiction questions or distinct pending dependency kinds
+            if q.category.lower() == "contradiction" or ex.category.lower() == "contradiction":
+                if q.category.lower() != ex.category.lower():
+                    continue
+                if q.related_item_id and ex.related_item_id and q.related_item_id in unclear_by_id and ex.related_item_id in unclear_by_id:
+                    t_q = _contradiction_topic(unclear_by_id[q.related_item_id])
+                    t_ex = _contradiction_topic(unclear_by_id[ex.related_item_id])
+                    if t_q != t_ex:
+                        continue
+            if _is_near_duplicate_question(q.question, ex.question):
+                merged_ids = list(dict.fromkeys(ex.related_item_ids + q.related_item_ids))
+                deduped_questions[idx_ex] = ex.model_copy(
+                    update={"related_item_ids": merged_ids}
+                )
+                merged = True
+                break
+        if not merged:
+            deduped_questions.append(q)
+
     # Sort strictly by urgency order and assign dense gap-free priorities P1, P2, P3...
-    indexed_questions = list(enumerate(normalized_questions))
+    indexed_questions = list(enumerate(deduped_questions))
 
     def _sort_key(pair: tuple[int, ClarificationQuestion]) -> tuple[int, int, int]:
         orig_idx, q = pair
@@ -1987,7 +2108,22 @@ def run_analysis_pipeline(
             logger.warning("Falling back to rule-based analyzer: %s", exc)
             raw_output = analyze_with_fallback(text)
             analysis_mode = "fallback"
-            fallback_reason = f"{exc} Deterministic rule-based analysis was used instead."
+            err_low = str(exc).lower()
+            if "429" in err_low or "rate" in err_low or "quota" in err_low:
+                fallback_reason = (
+                    "The AI service is temporarily busy (rate limit reached). "
+                    "BriefReady switched to its built-in rule-based analyzer so you can continue smoothly."
+                )
+            elif "malformed json" in err_low:
+                fallback_reason = (
+                    "The AI service returned an unreadable response (malformed JSON). "
+                    "BriefReady switched to its built-in rule-based analyzer so you can continue smoothly."
+                )
+            else:
+                fallback_reason = (
+                    "The AI service is temporarily unavailable. "
+                    "BriefReady switched to its built-in rule-based analyzer so you can continue smoothly."
+                )
 
     first_pass = verify_and_normalize_analysis(
         text,

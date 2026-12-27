@@ -574,3 +574,116 @@ def test_demo_account_seeded_with_two_approved_items_and_sample_change_message(m
     assert len(res["new"]) >= 1
     assert len(res["changed"]) >= 1
     assert len(res["conflicts"]) >= 1
+
+
+# --- TEST 9 (STAGE 3): All 4 snapshot triggers, ?from=a&to=b diff, read-only & cross-user 404 ---
+
+
+def test_stage3_versions_all_four_triggers_from_to_diff_readonly_and_cross_user_404():
+    owner = _register_client("stage3_owner@test.com")
+    other = _register_client("stage3_other@test.com")
+
+    # Trigger 1 (initial) & Trigger 2 (approval)
+    record_id, _ = _create_analysis_with_two_approved_items(owner)
+
+    # Trigger 3 (reply_approved): create clarification link, submit client answer, approve reply
+    link_resp = owner.post(
+        f"/api/history/{record_id}/clarification-link",
+        json={"expires_in_days": 3},
+    )
+    assert link_resp.status_code == 201
+    token = link_resp.json()["url"].split("/c/")[1]
+
+    pub = TestClient(app)
+    pub_view = pub.get(f"/api/public/clarify/{token}")
+    assert pub_view.status_code == 200
+    first_q = pub_view.json()["questions"][0]
+
+    submit_resp = pub.post(
+        f"/api/public/clarify/{token}/answers",
+        json={
+            "respondent_name": "Client Priya",
+            "answers": [
+                {"question_id": first_q["id"], "answer_text": "We will host on Vercel and own the domain."}
+            ],
+        },
+    )
+    assert submit_resp.status_code == 201
+
+    answers = owner.get(f"/api/history/{record_id}/answers").json()
+    assert len(answers) == 1
+    approve_reply = owner.post(
+        f"/api/history/{record_id}/answers/{answers[0]['id']}/approve"
+    )
+    assert approve_reply.status_code == 200
+
+    # Trigger 4 (change_applied): compare follow-up message and apply scope decisions
+    comp = owner.post(
+        f"/api/history/{record_id}/compare",
+        json={"message_text": SAMPLE_CHANGE_MSG},
+    ).json()
+    apply_resp = owner.post(
+        f"/api/history/{record_id}/comparisons/{comp['id']}/apply",
+        json={
+            "decisions": [
+                {"result_id": comp["result"]["new"][0]["id"], "decision": "accept_new"},
+                {"result_id": comp["result"]["changed"][0]["id"], "decision": "accept_change"},
+                {"result_id": comp["result"]["conflicts"][0]["id"], "decision": "mark_conflict"},
+            ]
+        },
+    )
+    assert apply_resp.status_code == 200
+
+    # Verify all 4 immutable snapshots in descending order with exact sources
+    versions = owner.get(f"/api/history/{record_id}/versions").json()
+    assert [v["version_no"] for v in versions] == [4, 3, 2, 1]
+    assert [v["source"] for v in versions] == [
+        "change_applied",
+        "reply_approved",
+        "approval",
+        "initial",
+    ]
+    for v in versions:
+        assert v["id"]
+        assert v["created_at"]
+        assert v["label"]
+
+    # Diff using Stage 3 ?from=a&to=b query syntax across reply_approved (v2 -> v3)
+    diff_reply = owner.get(
+        f"/api/history/{record_id}/versions/diff",
+        params={"from": 2, "to": 3},
+    )
+    assert diff_reply.status_code == 200
+    diff_reply_body = diff_reply.json()
+    assert diff_reply_body["from_version"] == 2
+    assert diff_reply_body["to_version"] == 3
+    assert len(diff_reply_body["added"]) >= 1  # promoted confirmed item
+    assert len(diff_reply_body["removed"]) >= 1  # resolved open item removed from unclear/missing
+
+    # Diff using ?from=3&to=4 across change_applied (added + changed)
+    diff_scope = owner.get(
+        f"/api/history/{record_id}/versions/diff",
+        params={"from": 3, "to": 4},
+    )
+    assert diff_scope.status_code == 200
+    diff_scope_body = diff_scope.json()
+    assert len(diff_scope_body["added"]) >= 1
+    assert len(diff_scope_body["changed"]) >= 1
+
+    # Missing query parameters return 422
+    assert owner.get(f"/api/history/{record_id}/versions/diff").status_code == 422
+
+    # Snapshots are strictly read-only (no write methods accepted)
+    assert owner.put(f"/api/history/{record_id}/versions/1", json={}).status_code == 405
+    assert owner.delete(f"/api/history/{record_id}/versions/1").status_code == 405
+
+    # Cross-user access returns 404 for list, detail, and ?from=&to= diff
+    assert other.get(f"/api/history/{record_id}/versions").status_code == 404
+    assert other.get(f"/api/history/{record_id}/versions/1").status_code == 404
+    assert (
+        other.get(
+            f"/api/history/{record_id}/versions/diff",
+            params={"from": 1, "to": 2},
+        ).status_code
+        == 404
+    )

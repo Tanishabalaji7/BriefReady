@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   Check,
   Copy,
+  ExternalLink,
   HelpCircle,
   Link2,
   Loader2,
@@ -35,6 +36,9 @@ export function QuestionsPanel({
   missingItems,
   onSelectRelatedItem,
   canShareClarificationLink = false,
+  isGuest = false,
+  onShowLogin,
+  sampleClarifyUrl = '',
   clarificationLinkStatus = null,
   generatedLinkUrl = '',
   isLinkBusy = false,
@@ -118,7 +122,10 @@ export function QuestionsPanel({
 
   const hasActiveLink = clarificationLinkStatus?.status === 'active';
   const showLinkPanel =
-    isLinkDrawerOpen || Boolean(generatedLinkUrl) || Boolean(clarificationLinkStatus?.has_link);
+    isLinkDrawerOpen ||
+    Boolean(generatedLinkUrl) ||
+    Boolean(clarificationLinkStatus?.has_link) ||
+    Boolean(sampleClarifyUrl);
 
   return (
     <section
@@ -174,12 +181,30 @@ export function QuestionsPanel({
         </div>
       </div>
 
+      {isGuest && (
+        <div className="guest-feature-notice" data-testid="guest-clarify-notice">
+          <span>
+            Log in or use the reviewer demo to use history, the Clarification Link and scope
+            comparison.
+          </span>
+          {onShowLogin && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              onClick={onShowLogin}
+            >
+              Log in / Reviewer demo
+            </button>
+          )}
+        </div>
+      )}
+
       {onCreateClarificationLink && showLinkPanel && (
         <div className="clarify-link-box" data-testid="clarification-link-panel">
           {!canShareClarificationLink ? (
             <p className="clarify-link-hint">
-              Log in with Save History enabled so BriefReady can generate a secure Clarification
-              Link and collect client replies in your Pending Approval queue.
+              Log in or use the reviewer demo to use history, the Clarification Link and scope
+              comparison.
             </p>
           ) : (
             <>
@@ -259,6 +284,20 @@ export function QuestionsPanel({
                     'Generate Link'
                   )}
                 </button>
+
+                {hasActiveLink && sampleClarifyUrl && (
+                  <a
+                    href={sampleClarifyUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn btn-secondary btn-sm"
+                    style={{ textDecoration: 'none' }}
+                    data-testid="open-sample-client-page-btn"
+                  >
+                    <ExternalLink size={13} aria-hidden="true" />
+                    <span>Open sample client page</span>
+                  </a>
+                )}
 
                 {hasActiveLink && onRevokeClarificationLink && (
                   <button

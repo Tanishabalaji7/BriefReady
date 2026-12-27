@@ -231,4 +231,170 @@ describe('Public /quality Page (no login)', () => {
     expect(screen.getByTestId('quality-failures-table')).toHaveTextContent('BR-06');
     expect(screen.getByTestId('quality-limitations')).toHaveTextContent('hand-labelled test set');
   });
+
+  it('renders Development vs Held-out comparison, P/R/F1, 3-pass comparison, and Insufficient Data guard', async () => {
+    const dualReport = {
+      ...MOCK_QUALITY_REPORT,
+      dataset_type: 'development',
+      dataset_version: 'dev-v1.0',
+      prompt_version: 'v2.2',
+      rules_version: 'v2.2',
+      insufficient_evaluation_data: false,
+      leakage_check: { leakage_detected: false, dev_count: 30, heldout_count: 24 },
+      datasets: {
+        development: {
+          ...MOCK_QUALITY_REPORT,
+          dataset_type: 'development',
+          dataset_version: 'dev-v1.0',
+          dataset_origin: 'hand_labelled_single_reviewer',
+          review_status: 'reviewed',
+          prompt_version: 'v2.2',
+          rules_version: 'v2.2',
+          insufficient_evaluation_data: false,
+          summary: {
+            first_pass: {
+              ...MOCK_QUALITY_REPORT.summary.first_pass,
+              confirmed_prf1: { tp: 40, fp: 5, fn: 4, precision: 0.8889, recall: 0.9091, f1: 0.8989, undefined_reason: null },
+              unclear_prf1: { tp: 52, fp: 8, fn: 7, precision: 0.8667, recall: 0.8814, f1: 0.874, undefined_reason: null },
+              missing_prf1: { tp: 60, fp: 10, fn: 5, precision: 0.8571, recall: 0.9231, f1: 0.8889, undefined_reason: null },
+              ambiguity_prf1: { tp: 50, fp: 10, fn: 9, precision: 0.8333, recall: 0.8475, f1: 0.8403, undefined_reason: null },
+              conflict_prf1: { tp: 9, fp: 0, fn: 1, precision: 1.0, recall: 0.9, f1: 0.9474, undefined_reason: null },
+              pending_dependency_prf1: { tp: 11, fp: 0, fn: 1, precision: 1.0, recall: 0.9167, f1: 0.9565, undefined_reason: null },
+              question_relevance: { relevant: 180, total: 190, rate: 0.9474 },
+              duplicate_question_rate: { duplicates: 0, total: 190, rate: 0.0 },
+              unsupported_finding_rate: { unsupported: 0, total: 131, rate: 0.0 },
+            },
+            verified: {
+              ...MOCK_QUALITY_REPORT.summary.verified,
+              confirmed_prf1: { tp: 40, fp: 5, fn: 4, precision: 0.8889, recall: 0.9091, f1: 0.8989, undefined_reason: null },
+              unclear_prf1: { tp: 55, fp: 7, fn: 4, precision: 0.8871, recall: 0.9322, f1: 0.9091, undefined_reason: null },
+              missing_prf1: { tp: 60, fp: 10, fn: 5, precision: 0.8571, recall: 0.9231, f1: 0.8889, undefined_reason: null },
+              ambiguity_prf1: { tp: 53, fp: 9, fn: 6, precision: 0.8548, recall: 0.8983, f1: 0.876, undefined_reason: null },
+              conflict_prf1: { tp: 9, fp: 0, fn: 1, precision: 1.0, recall: 0.9, f1: 0.9474, undefined_reason: null },
+              pending_dependency_prf1: { tp: 12, fp: 0, fn: 0, precision: 1.0, recall: 1.0, f1: 1.0, undefined_reason: null },
+              question_relevance: { relevant: 182, total: 190, rate: 0.9579 },
+              duplicate_question_rate: { duplicates: 0, total: 190, rate: 0.0 },
+              unsupported_finding_rate: { unsupported: 0, total: 132, rate: 0.0 },
+            },
+          },
+          pass_comparison: {
+            second_pass_auditor: {
+              correctly_detected_issues: 3,
+              newly_detected_issues: 3,
+              incorrectly_flagged_issues: 1,
+              correctly_rejected_unsupported_findings: 2,
+              issues_missed_by_both_passes: 4,
+              verification_introduced_errors: 1,
+              verdict_note: 'Verification improved unclear F1 by +0.0351.',
+            },
+          },
+          fp_fn_breakdown: {
+            total_false_positives: 7,
+            total_false_negatives: 4,
+            false_positives_by_category: { unclear: 7 },
+            false_negatives_by_category: { unclear: 4 },
+          },
+          per_category: {
+            vague_wording: {
+              count: 4,
+              confirmed_prf1: { f1: 1.0 },
+              unclear_prf1: { f1: 0.9 },
+              missing_prf1: { f1: 0.85 },
+              confirmed_leakage: 0,
+              failure_count: 1,
+            },
+          },
+        },
+        held_out: {
+          ...MOCK_QUALITY_REPORT,
+          testset_size: 24,
+          dataset_type: 'held_out',
+          dataset_version: 'heldout-v1.0',
+          dataset_origin: 'synthetic_awaiting_human_review',
+          review_status: 'awaiting_human_review',
+          prompt_version: 'v2.2',
+          rules_version: 'v2.2',
+          insufficient_evaluation_data: false,
+          summary: {
+            first_pass: {
+              ...MOCK_QUALITY_REPORT.summary.first_pass,
+              confirmed_prf1: { tp: 30, fp: 4, fn: 3, precision: 0.8824, recall: 0.9091, f1: 0.8955, undefined_reason: null },
+              unclear_prf1: { tp: 35, fp: 5, fn: 4, precision: 0.875, recall: 0.8974, f1: 0.8861, undefined_reason: null },
+              missing_prf1: { tp: 40, fp: 8, fn: 4, precision: 0.8333, recall: 0.9091, f1: 0.8696, undefined_reason: null },
+              ambiguity_prf1: { tp: 34, fp: 6, fn: 5, precision: 0.85, recall: 0.8718, f1: 0.8608, undefined_reason: null },
+              conflict_prf1: { tp: 5, fp: 0, fn: 0, precision: 1.0, recall: 1.0, f1: 1.0, undefined_reason: null },
+              pending_dependency_prf1: { tp: 7, fp: 0, fn: 0, precision: 1.0, recall: 1.0, f1: 1.0, undefined_reason: null },
+              question_relevance: { relevant: 110, total: 120, rate: 0.9167 },
+              duplicate_question_rate: { duplicates: 0, total: 120, rate: 0.0 },
+              unsupported_finding_rate: { unsupported: 0, total: 90, rate: 0.0 },
+            },
+            verified: {
+              ...MOCK_QUALITY_REPORT.summary.verified,
+              confirmed_prf1: { tp: 30, fp: 4, fn: 3, precision: 0.8824, recall: 0.9091, f1: 0.8955, undefined_reason: null },
+              unclear_prf1: { tp: 36, fp: 5, fn: 3, precision: 0.878, recall: 0.9231, f1: 0.9, undefined_reason: null },
+              missing_prf1: { tp: 40, fp: 8, fn: 4, precision: 0.8333, recall: 0.9091, f1: 0.8696, undefined_reason: null },
+              ambiguity_prf1: { tp: 35, fp: 6, fn: 4, precision: 0.8537, recall: 0.8974, f1: 0.875, undefined_reason: null },
+              conflict_prf1: { tp: 5, fp: 0, fn: 0, precision: 1.0, recall: 1.0, f1: 1.0, undefined_reason: null },
+              pending_dependency_prf1: { tp: 7, fp: 0, fn: 0, precision: 1.0, recall: 1.0, f1: 1.0, undefined_reason: null },
+              question_relevance: { relevant: 112, total: 120, rate: 0.9333 },
+              duplicate_question_rate: { duplicates: 0, total: 120, rate: 0.0 },
+              unsupported_finding_rate: { unsupported: 0, total: 91, rate: 0.0 },
+            },
+          },
+          pass_comparison: {
+            second_pass_auditor: {
+              correctly_detected_issues: 1,
+              newly_detected_issues: 1,
+              incorrectly_flagged_issues: 0,
+              correctly_rejected_unsupported_findings: 0,
+              issues_missed_by_both_passes: 3,
+              verification_introduced_errors: 0,
+              verdict_note: 'Verification improved unclear F1 by +0.0139.',
+            },
+          },
+          fp_fn_breakdown: {
+            total_false_positives: 5,
+            total_false_negatives: 3,
+            false_positives_by_category: { unclear: 5 },
+            false_negatives_by_category: { unclear: 3 },
+          },
+          per_category: {},
+        },
+      },
+    };
+
+    vi.spyOn(api, 'getPublicQualityReport').mockResolvedValueOnce(dualReport);
+    const { unmount } = render(<QualityPage theme="light" onToggleTheme={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('quality-dev-vs-heldout')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('quality-prf1-table')).toBeInTheDocument();
+    expect(screen.getByTestId('quality-pass-comparison')).toBeInTheDocument();
+    expect(screen.getByTestId('quality-fp-fn')).toBeInTheDocument();
+    expect(screen.getByTestId('quality-per-category')).toBeInTheDocument();
+
+    // Switch to Held-out tab and confirm honest synthetic review badge
+    fireEvent.click(screen.getByTestId('quality-tab-heldout'));
+    expect(screen.getByTestId('quality-review-badge')).toHaveTextContent(
+      'Synthetic — Awaiting Human Review'
+    );
+    unmount();
+
+    // Insufficient data guard hides misleading metric tables
+    vi.spyOn(api, 'getPublicQualityReport').mockResolvedValueOnce({
+      ...MOCK_QUALITY_REPORT,
+      testset_size: 3,
+      dataset_type: 'held_out',
+      insufficient_evaluation_data: true,
+      min_independent_samples: 15,
+    });
+    render(<QualityPage theme="light" onToggleTheme={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('quality-insufficient-data')).toHaveTextContent(
+        'Insufficient evaluation data'
+      );
+    });
+    expect(screen.queryByTestId('quality-metrics-table')).not.toBeInTheDocument();
+  });
 });

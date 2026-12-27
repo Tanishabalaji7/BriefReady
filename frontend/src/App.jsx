@@ -179,6 +179,7 @@ function FreelancerWorkspace({ theme, toggleTheme }) {
   const [isApplyingDecisions, setIsApplyingDecisions] = useState(false);
   const [applyError, setApplyError] = useState('');
   const [sampleChangeMessage, setSampleChangeMessage] = useState('');
+  const [sampleClarifyUrl, setSampleClarifyUrl] = useState('');
 
   const [saveHistoryEnabled, setSaveHistoryEnabled] = useState(() => {
     try {
@@ -447,6 +448,7 @@ function FreelancerWorkspace({ theme, toggleTheme }) {
     setCompareError('');
     setApplyError('');
     setSampleChangeMessage('');
+    setSampleClarifyUrl('');
   };
 
   const handleLogout = async () => {
@@ -657,6 +659,7 @@ function FreelancerWorkspace({ theme, toggleTheme }) {
     setCompareError('');
     setApplyError('');
     setSampleChangeMessage('');
+    setSampleClarifyUrl('');
   };
 
   const handleOpenHistoryItem = async (historyId) => {
@@ -724,6 +727,9 @@ function FreelancerWorkspace({ theme, toggleTheme }) {
       setSampleChangeMessage(
         typeof approvals.sample_change_message === 'string' ? approvals.sample_change_message : ''
       );
+      setSampleClarifyUrl(
+        typeof approvals.sample_clarify_path === 'string' ? approvals.sample_clarify_path : ''
+      );
       setActiveTab(
         verifiedConfirmed.length > 0 || verifiedUnclear.length === 0 ? 'confirmed' : 'unclear'
       );
@@ -775,6 +781,7 @@ function FreelancerWorkspace({ theme, toggleTheme }) {
     setCompareError('');
     setApplyError('');
     setSampleChangeMessage('');
+    setSampleClarifyUrl('');
   };
 
   const handleSelectCard = (itemId) => {
@@ -1083,6 +1090,10 @@ function FreelancerWorkspace({ theme, toggleTheme }) {
               onDuplicatedItem={handleDuplicatedItem}
               onDeletedHistoryId={handleDeletedHistoryId}
               onClearedAllHistory={handleClearedAllHistory}
+              onRestoredDemoData={() => {
+                handleReset();
+                setHistoryRefreshKey((k) => k + 1);
+              }}
             />
           )}
 
@@ -1162,6 +1173,9 @@ function FreelancerWorkspace({ theme, toggleTheme }) {
                   missingItems={missingItems}
                   onSelectRelatedItem={handleSelectHighlight}
                   canShareClarificationLink={Boolean(activeHistoryId && user)}
+                  isGuest={authStatus === 'guest'}
+                  onShowLogin={() => setAuthStatus('unauthenticated')}
+                  sampleClarifyUrl={sampleClarifyUrl}
                   clarificationLinkStatus={clarificationLinkStatus}
                   generatedLinkUrl={generatedLinkUrl}
                   isLinkBusy={isLinkBusy}
@@ -1186,7 +1200,7 @@ function FreelancerWorkspace({ theme, toggleTheme }) {
                   />
                 )}
 
-                {activeHistoryId && user && (
+                {activeHistoryId && user ? (
                   <ScopeChangePanel
                     comparisons={comparisons}
                     sampleChangeMessage={sampleChangeMessage}
@@ -1197,7 +1211,26 @@ function FreelancerWorkspace({ theme, toggleTheme }) {
                     onCompare={handleCompareClientMessage}
                     onApplyDecisions={handleApplyScopeDecisions}
                   />
-                )}
+                ) : authStatus === 'guest' ? (
+                  <section
+                    className="panel-card section-spacer guest-scope-card"
+                    data-testid="guest-scope-notice"
+                  >
+                    <div className="guest-feature-notice" style={{ borderBottom: 'none' }}>
+                      <span>
+                        Log in or use the reviewer demo to use history, the Clarification Link
+                        and scope comparison.
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-xs"
+                        onClick={() => setAuthStatus('unauthenticated')}
+                      >
+                        Log in / Reviewer demo
+                      </button>
+                    </div>
+                  </section>
+                ) : null}
 
                 <BriefEditorPanel
                   originalText={analysis.originalText}

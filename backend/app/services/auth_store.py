@@ -30,6 +30,9 @@ SESSION_DURATION_SECONDS = 7 * 24 * 60 * 60  # 7 days
 RATE_LIMIT_WINDOW_MINUTES = 10
 MAX_FAILED_ATTEMPTS_PER_EMAIL = 5
 MAX_FAILED_ATTEMPTS_PER_IP = 20
+MAX_DEMO_FAILED_ATTEMPTS_PER_EMAIL = 100
+MAX_DEMO_FAILED_ATTEMPTS_PER_IP = 200
+DEMO_CLARIFICATION_LINK_DAYS = 30
 BCRYPT_ROUNDS = 12
 PASSWORD_RESET_EXPIRY_MINUTES = 30
 PASSWORD_RESET_WINDOW_MINUTES = 15
@@ -129,6 +132,11 @@ def verify_password(password: str, stored_hash: Optional[str]) -> bool:
         return False
 
 
+def _is_demo_email(email: str) -> bool:
+    demo = get_demo_info()
+    return bool(demo.enabled and demo.email and email.strip().lower() == demo.email)
+
+
 def register_user(email: str, password: str) -> UserResponse:
     """Create a new user with bcrypt password_hash; raise if email already exists."""
     init_auth_db()
@@ -152,16 +160,29 @@ def register_user(email: str, password: str) -> UserResponse:
         )
         conn.commit()
 
-    return UserResponse(id=user_id, email=normalized_email, created_at=now_iso)
+    return UserResponse(
+        id=user_id,
+        email=normalized_email,
+        created_at=now_iso,
+        is_demo=_is_demo_email(normalized_email),
+    )
 
 
 def authenticate_user(email: str, password: str, *, client_ip: str = "unknown") -> UserResponse:
-    """Authenticate email + password with per-email (5/10m) and per-IP (20/10m) rate limits."""
+    """Authenticate email + password with per-email (5/10m) and per-IP (20/10m) rate limits.
+
+    The shared examiner demo account uses a much higher threshold so concurrent reviewers
+    are never locked out by attacker-oriented rate limits.
+    """
     init_auth_db()
     normalized_email = email.strip().lower()
     ip_addr = (client_ip or "unknown").strip()
     now = _utc_now()
     window_start = (now - timedelta(minutes=RATE_LIMIT_WINDOW_MINUTES)).isoformat()
+
+    is_demo_acct = _is_demo_email(normalized_email)
+    email_limit = MAX_DEMO_FAILED_ATTEMPTS_PER_EMAIL if is_demo_acct else MAX_FAILED_ATTEMPTS_PER_EMAIL
+    ip_limit = MAX_DEMO_FAILED_ATTEMPTS_PER_IP if is_demo_acct else MAX_FAILED_ATTEMPTS_PER_IP
 
     with connect() as conn:
         # Prune expired rate-limit records opportunistically
@@ -173,7 +194,7 @@ def authenticate_user(email: str, password: str, *, client_ip: str = "unknown") 
                 (normalized_email, window_start),
             ).fetchone()["cnt"]
         )
-        if email_failures >= MAX_FAILED_ATTEMPTS_PER_EMAIL:
+        if email_failures >= email_limit:
             conn.commit()
             raise RateLimitExceededError(
                 "Too many failed login attempts for this email. Please wait 10 minutes and try again."
@@ -185,7 +206,7 @@ def authenticate_user(email: str, password: str, *, client_ip: str = "unknown") 
                 (ip_addr, window_start),
             ).fetchone()["cnt"]
         )
-        if ip_failures >= MAX_FAILED_ATTEMPTS_PER_IP:
+        if ip_failures >= ip_limit:
             conn.commit()
             raise RateLimitExceededError(
                 "Too many failed login attempts from this network. Please wait 10 minutes and try again."
@@ -205,11 +226,11 @@ def authenticate_user(email: str, password: str, *, client_ip: str = "unknown") 
                 (normalized_email, ip_addr, now.isoformat()),
             )
             conn.commit()
-            if email_failures + 1 >= MAX_FAILED_ATTEMPTS_PER_EMAIL:
+            if email_failures + 1 >= email_limit:
                 raise RateLimitExceededError(
                     "Too many failed login attempts for this email. Please wait 10 minutes and try again."
                 )
-            if ip_failures + 1 >= MAX_FAILED_ATTEMPTS_PER_IP:
+            if ip_failures + 1 >= ip_limit:
                 raise RateLimitExceededError(
                     "Too many failed login attempts from this network. Please wait 10 minutes and try again."
                 )
@@ -223,6 +244,7 @@ def authenticate_user(email: str, password: str, *, client_ip: str = "unknown") 
             id=user_row["id"],
             email=user_row["email"],
             created_at=user_row["created_at"],
+            is_demo=_is_demo_email(str(user_row["email"])),
         )
 
 
@@ -235,7 +257,12 @@ def get_user_by_id(user_id: str) -> Optional[UserResponse]:
         ).fetchone()
     if row is None:
         return None
-    return UserResponse(id=row["id"], email=row["email"], created_at=row["created_at"])
+    return UserResponse(
+        id=row["id"],
+        email=row["email"],
+        created_at=row["created_at"],
+        is_demo=_is_demo_email(str(row["email"])),
+    )
 
 
 def get_demo_info() -> DemoInfoResponse:
@@ -247,15 +274,146 @@ def get_demo_info() -> DemoInfoResponse:
     return DemoInfoResponse(enabled=True, email=demo_email, password=demo_password)
 
 
-def init_demo_account() -> None:
+def _seed_demo_clarification_link(
+    *,
+    analysis_id: str,
+    user_id: str,
+    questions: list[dict],
+    client_title: str,
+    intro_message: str,
+) -> Optional[str]:
+    """Create a long-expiry (30 days) active sample Clarification Link for a demo analysis.
+
+    Returns the relative client page path `/c/<raw_token>` so the demo UI can render
+    an "Open sample client page" button for reviewers.
+    """
+    snapshot: list[dict] = []
+    seen_ids: set[str] = set()
+    for idx, q in enumerate(questions, start=1):
+        if not isinstance(q, dict):
+            continue
+        q_text = str(q.get("question") or "").strip()
+        if not q_text:
+            continue
+        qid = str(q.get("id") or f"Q{idx}").strip()
+        if qid in seen_ids:
+            qid = f"Q{idx}"
+        seen_ids.add(qid)
+        rel = q.get("related_item_id")
+        rel_str = str(rel).strip() if isinstance(rel, str) and rel.strip() else None
+        rel_ids: list[str] = []
+        if isinstance(q.get("related_item_ids"), list):
+            for rid in q["related_item_ids"]:
+                s = str(rid or "").strip()
+                if s and s not in rel_ids:
+                    rel_ids.append(s)
+        if rel_str and rel_str not in rel_ids:
+            rel_ids.insert(0, rel_str)
+        snapshot.append(
+            {
+                "id": qid,
+                "text": q_text,
+                "related_item_id": rel_str or (rel_ids[0] if rel_ids else None),
+                "related_item_ids": rel_ids,
+            }
+        )
+
+    if not snapshot:
+        return None
+
+    now = _utc_now()
+    now_iso = now.isoformat()
+    expires_iso = (now + timedelta(days=DEMO_CLARIFICATION_LINK_DAYS)).isoformat()
+    raw_token = secrets.token_urlsafe(32)
+    token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+    with connect() as conn:
+        conn.execute(
+            """
+            UPDATE clarification_links
+            SET revoked_at = ?
+            WHERE analysis_id = ? AND user_id = ? AND revoked_at IS NULL
+            """,
+            (now_iso, analysis_id, user_id),
+        )
+        conn.execute(
+            """
+            INSERT INTO clarification_links (
+                id, analysis_id, user_id, token_hash, created_at, expires_at, revoked_at,
+                questions_json, client_title, intro_message
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(uuid.uuid4()),
+                analysis_id,
+                user_id,
+                token_hash,
+                now_iso,
+                expires_iso,
+                None,
+                json.dumps(snapshot),
+                client_title[:200],
+                intro_message[:500],
+            ),
+        )
+        conn.commit()
+
+    return f"/c/{raw_token}"
+
+
+def _ensure_portfolio_budget_and_deadline_confirmed(
+    text: str,
+    confirmed_items: list[dict],
+) -> list[dict]:
+    """Ensure the seeded Portfolio demo has explicit verbatim Confirmed items for BOTH budget and deadline."""
+    items = [dict(c) for c in confirmed_items]
+    has_budget = any(
+        any(tok in f"{c.get('requirement', '')} {c.get('evidence_phrase', '')}".lower() for tok in ("₹", "50,000", "budget"))
+        for c in items
+    )
+    if not has_budget and "₹50,000" in text:
+        idx = text.index("₹50,000")
+        items.append(
+            {
+                "id": f"C{len(items) + 1}",
+                "requirement": "Project budget of ₹50,000",
+                "evidence_phrase": "₹50,000",
+                "start": idx,
+                "end": idx + len("₹50,000"),
+                "approved": False,
+                "source_type": "original",
+            }
+        )
+    has_deadline = any(
+        any(tok in f"{c.get('requirement', '')} {c.get('evidence_phrase', '')}".lower() for tok in ("20 january", "live by"))
+        for c in items
+    )
+    if not has_deadline and "go live by 20 January" in text:
+        idx = text.index("go live by 20 January")
+        items.append(
+            {
+                "id": f"C{len(items) + 1}",
+                "requirement": "Site must go live by 20 January",
+                "evidence_phrase": "go live by 20 January",
+                "start": idx,
+                "end": idx + len("go live by 20 January"),
+                "approved": False,
+                "source_type": "original",
+            }
+        )
+    return items
+
+
+def init_demo_account(*, force_reseed: bool = False) -> int:
     """If DEMO_EMAIL and DEMO_PASSWORD are set, create/sync the demo user, prune >24h items, and seed 3 samples."""
     demo = get_demo_info()
     if not demo.enabled or not demo.email or not demo.password:
-        return
+        return 0
 
     if len(demo.password) < 8 or len(demo.password.encode("utf-8")) > 72:
         logger.warning("DEMO_PASSWORD does not meet length rules (8 chars..72 bytes); skipping demo seed.")
-        return
+        return 0
 
     init_auth_db()
     init_history_db()
@@ -282,79 +440,162 @@ def init_demo_account() -> None:
                     (hash_password(demo.password), demo_user_id),
                 )
 
-        # Prune any analyses in the demo account older than 24 hours (child rows first for Postgres FKs)
-        conn.execute(
-            """
-            DELETE FROM clarification_answers
-            WHERE analysis_id IN (SELECT id FROM analyses WHERE user_id = ? AND created_at < ?)
-            """,
-            (demo_user_id, cutoff_24h),
-        )
-        conn.execute(
-            """
-            DELETE FROM clarification_links
-            WHERE analysis_id IN (SELECT id FROM analyses WHERE user_id = ? AND created_at < ?)
-            """,
-            (demo_user_id, cutoff_24h),
-        )
-        conn.execute(
-            """
-            DELETE FROM scope_comparisons
-            WHERE analysis_id IN (SELECT id FROM analyses WHERE user_id = ? AND created_at < ?)
-            """,
-            (demo_user_id, cutoff_24h),
-        )
-        conn.execute(
-            """
-            DELETE FROM analysis_versions
-            WHERE analysis_id IN (SELECT id FROM analyses WHERE user_id = ? AND created_at < ?)
-            """,
-            (demo_user_id, cutoff_24h),
-        )
-        conn.execute(
-            "DELETE FROM analyses WHERE user_id = ? AND created_at < ?",
-            (demo_user_id, cutoff_24h),
-        )
-
-        # Remove any old fallback-mode analyses from the demo seed so fresh analyses replace them
-        demo_rows = conn.execute(
-            "SELECT id, original_text, result_json FROM analyses WHERE user_id = ?",
-            (demo_user_id,),
-        ).fetchall()
-
-        existing_texts: set[str] = set()
-        fallback_ids_to_delete: list[str] = []
-        for demo_row in demo_rows:
-            is_fallback_seed = False
-            raw_res = demo_row.get("result_json")
-            if isinstance(raw_res, str) and raw_res.strip():
-                try:
-                    parsed_res = json.loads(raw_res)
-                    if isinstance(parsed_res, dict) and parsed_res.get("analysis_mode") == "fallback":
-                        is_fallback_seed = True
-                except json.JSONDecodeError:
-                    pass
-            if is_fallback_seed:
-                fallback_ids_to_delete.append(str(demo_row["id"]))
-            else:
-                existing_texts.add(str(demo_row["original_text"]))
-
-        for stale_id in fallback_ids_to_delete:
-            conn.execute("DELETE FROM clarification_answers WHERE analysis_id = ?", (stale_id,))
-            conn.execute("DELETE FROM clarification_links WHERE analysis_id = ?", (stale_id,))
-            conn.execute("DELETE FROM scope_comparisons WHERE analysis_id = ?", (stale_id,))
-            conn.execute("DELETE FROM analysis_versions WHERE analysis_id = ?", (stale_id,))
+        if force_reseed:
             conn.execute(
-                "DELETE FROM analyses WHERE id = ? AND user_id = ?",
-                (stale_id, demo_user_id),
+                """
+                DELETE FROM clarification_answers
+                WHERE analysis_id IN (SELECT id FROM analyses WHERE user_id = ?)
+                """,
+                (demo_user_id,),
             )
-        conn.commit()
+            conn.execute("DELETE FROM clarification_links WHERE user_id = ?", (demo_user_id,))
+            conn.execute("DELETE FROM scope_comparisons WHERE user_id = ?", (demo_user_id,))
+            conn.execute("DELETE FROM analysis_versions WHERE user_id = ?", (demo_user_id,))
+            conn.execute("DELETE FROM analyses WHERE user_id = ?", (demo_user_id,))
+            existing_texts: set[str] = set()
+            conn.commit()
+        else:
+            # Prune any analyses in the demo account older than 24 hours (child rows first for Postgres FKs)
+            conn.execute(
+                """
+                DELETE FROM clarification_answers
+                WHERE analysis_id IN (SELECT id FROM analyses WHERE user_id = ? AND created_at < ?)
+                """,
+                (demo_user_id, cutoff_24h),
+            )
+            conn.execute(
+                """
+                DELETE FROM clarification_links
+                WHERE analysis_id IN (SELECT id FROM analyses WHERE user_id = ? AND created_at < ?)
+                """,
+                (demo_user_id, cutoff_24h),
+            )
+            conn.execute(
+                """
+                DELETE FROM scope_comparisons
+                WHERE analysis_id IN (SELECT id FROM analyses WHERE user_id = ? AND created_at < ?)
+                """,
+                (demo_user_id, cutoff_24h),
+            )
+            conn.execute(
+                """
+                DELETE FROM analysis_versions
+                WHERE analysis_id IN (SELECT id FROM analyses WHERE user_id = ? AND created_at < ?)
+                """,
+                (demo_user_id, cutoff_24h),
+            )
+            conn.execute(
+                "DELETE FROM analyses WHERE user_id = ? AND created_at < ?",
+                (demo_user_id, cutoff_24h),
+            )
 
+            # Remove any old fallback-mode analyses from the demo seed so fresh analyses replace them
+            demo_rows = conn.execute(
+                "SELECT id, original_text, result_json, approvals_json FROM analyses WHERE user_id = ?",
+                (demo_user_id,),
+            ).fetchall()
+
+            existing_texts = set()
+            existing_rows_by_text: dict[str, dict] = {}
+            fallback_ids_to_delete: list[str] = []
+            for demo_row in demo_rows:
+                is_fallback_seed = False
+                raw_res = demo_row.get("result_json")
+                if isinstance(raw_res, str) and raw_res.strip():
+                    try:
+                        parsed_res = json.loads(raw_res)
+                        if isinstance(parsed_res, dict) and parsed_res.get("analysis_mode") == "fallback":
+                            is_fallback_seed = True
+                    except json.JSONDecodeError:
+                        pass
+                if is_fallback_seed:
+                    fallback_ids_to_delete.append(str(demo_row["id"]))
+                else:
+                    orig_txt = str(demo_row["original_text"])
+                    existing_texts.add(orig_txt)
+                    existing_rows_by_text[orig_txt] = dict(demo_row)
+
+            for stale_id in fallback_ids_to_delete:
+                conn.execute("DELETE FROM clarification_answers WHERE analysis_id = ?", (stale_id,))
+                conn.execute("DELETE FROM clarification_links WHERE analysis_id = ?", (stale_id,))
+                conn.execute("DELETE FROM scope_comparisons WHERE analysis_id = ?", (stale_id,))
+                conn.execute("DELETE FROM analysis_versions WHERE analysis_id = ?", (stale_id,))
+                conn.execute(
+                    "DELETE FROM analyses WHERE id = ? AND user_id = ?",
+                    (stale_id, demo_user_id),
+                )
+            conn.commit()
+    if force_reseed:
+        existing_rows_by_text = {}
+
+    seeded_now = 0
     # Seed the 3 sample analyses (portfolio, yoga studio, bakery contradiction) if missing.
-    # The first sample (Portfolio) is seeded with 2 approved items + a ready-to-use
-    # sample_change_message so judges can test scope-change detection in one click.
+    # Sample 0 (Portfolio): 2 approved items (budget + deadline), sample_change_message,
+    # AND an active 30-day sample Clarification Link with sample_clarify_path for one-click review.
     for idx, (title, text) in enumerate(DEMO_SAMPLE_REQUESTS):
         if text in existing_texts:
+            # Upgrade an existing Portfolio seed row in place if it lacks an active sample Clarification Link
+            if idx == 0 and text in existing_rows_by_text:
+                existing_row = existing_rows_by_text[text]
+                existing_id = str(existing_row["id"])
+                try:
+                    existing_approvals = (
+                        json.loads(existing_row["approvals_json"])
+                        if isinstance(existing_row.get("approvals_json"), str)
+                        and existing_row["approvals_json"].strip()
+                        else {}
+                    )
+                except json.JSONDecodeError:
+                    existing_approvals = {}
+                try:
+                    existing_res = (
+                        json.loads(existing_row["result_json"])
+                        if isinstance(existing_row.get("result_json"), str)
+                        and existing_row["result_json"].strip()
+                        else {}
+                    )
+                except json.JSONDecodeError:
+                    existing_res = {}
+
+                has_active_link = False
+                with connect() as link_conn:
+                    active_row = link_conn.execute(
+                        """
+                        SELECT id FROM clarification_links
+                        WHERE analysis_id = ? AND user_id = ?
+                          AND revoked_at IS NULL AND expires_at > ?
+                        LIMIT 1
+                        """,
+                        (existing_id, demo_user_id, _utc_now().isoformat()),
+                    ).fetchone()
+                    has_active_link = active_row is not None
+
+                if not existing_approvals.get("sample_clarify_path") or not has_active_link:
+                    questions_for_link = existing_approvals.get("questions") or existing_res.get("questions") or []
+                    sample_link_path = _seed_demo_clarification_link(
+                        analysis_id=existing_id,
+                        user_id=demo_user_id,
+                        questions=questions_for_link,
+                        client_title="Portfolio Website — Clarification Questions",
+                        intro_message=(
+                            "Hi! Before I finalize the project brief, could you confirm a few quick details below?"
+                        ),
+                    )
+                    if sample_link_path:
+                        existing_approvals["sample_clarify_path"] = sample_link_path
+                    if not existing_approvals.get("sample_change_message"):
+                        existing_approvals["sample_change_message"] = DEMO_SAMPLE_CHANGE_MESSAGE
+                    with connect() as upd_conn:
+                        upd_conn.execute(
+                            "UPDATE analyses SET approvals_json = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+                            (
+                                json.dumps(existing_approvals),
+                                _utc_now().isoformat(),
+                                existing_id,
+                                demo_user_id,
+                            ),
+                        )
+                        upd_conn.commit()
             continue
         analyzed = run_analysis_pipeline(text, settings)
         result_dict = analyzed.model_dump()
@@ -362,6 +603,9 @@ def init_demo_account() -> None:
             {**item, "approved": False, "source_type": "original"}
             for item in result_dict["confirmed"]
         ]
+        if idx == 0:
+            confirmed_items = _ensure_portfolio_budget_and_deadline_confirmed(text, confirmed_items)
+
         approvals_dict = {
             "confirmed_items": confirmed_items,
             "unclear_items": result_dict["unclear"],
@@ -385,17 +629,41 @@ def init_demo_account() -> None:
             ),
             user_id=demo_user_id,
         )
+        seeded_now += 1
 
-        # For the first demo analysis, pre-approve two confirmed items (preferring budget & launch date
-        # when present) so judges immediately have an approved baseline + v2 version snapshot.
-        if idx == 0 and confirmed_items:
+        # For Sample 0 (Portfolio): pre-approve budget + deadline items AND create active sample Clarification Link
+        if idx == 0:
+            sample_link_path = _seed_demo_clarification_link(
+                analysis_id=created.id,
+                user_id=demo_user_id,
+                questions=result_dict["questions"],
+                client_title="Portfolio Website — Clarification Questions",
+                intro_message=(
+                    "Hi! Before I finalize the project brief, could you confirm a few quick details below?"
+                ),
+            )
+            if sample_link_path:
+                approvals_dict["sample_clarify_path"] = sample_link_path
+
             approved_items_copy = [dict(c) for c in confirmed_items]
-            # Prioritize approving budget and deadline items first for the sample change demo
-            priority_indices: list[int] = []
-            for i, c_it in enumerate(approved_items_copy):
-                req_low = f"{c_it.get('requirement', '')} {c_it.get('evidence_phrase', '')}".lower()
-                if any(tok in req_low for tok in ("₹", "budget", "50,000", "20 january", "live by")):
-                    priority_indices.append(i)
+            budget_idx = next(
+                (
+                    i for i, c_it in enumerate(approved_items_copy)
+                    if any(tok in f"{c_it.get('requirement', '')} {c_it.get('evidence_phrase', '')}".lower() for tok in ("₹", "budget", "50,000"))
+                ),
+                None,
+            )
+            deadline_idx = next(
+                (
+                    i for i, c_it in enumerate(approved_items_copy)
+                    if i != budget_idx
+                    and any(tok in f"{c_it.get('requirement', '')} {c_it.get('evidence_phrase', '')}".lower() for tok in ("20 january", "live by", "deadline"))
+                ),
+                None,
+            )
+            priority_indices: list[int] = [
+                i for i in (budget_idx, deadline_idx) if i is not None
+            ]
             for i in range(len(approved_items_copy)):
                 if i not in priority_indices:
                     priority_indices.append(i)
@@ -405,26 +673,32 @@ def init_demo_account() -> None:
                 approved_items_copy[i]["approved"] = True
                 approved_now += 1
 
-            if approved_now > 0:
-                updated_approvals = {
-                    **approvals_dict,
-                    "confirmed_items": approved_items_copy,
-                    "deliverables": [
-                        {"text": c["requirement"], "completed": False}
-                        for c in approved_items_copy
-                        if c.get("approved") is True
-                    ],
-                }
-                update_analysis(
-                    created.id,
-                    HistoryUpdateRequest(
-                        approvals_json=updated_approvals,
-                        status="approved",
-                    ),
-                    user_id=demo_user_id,
-                    version_source="approval",
-                    version_label=f"Approved {approved_now} baseline requirements",
-                )
+            updated_approvals = {
+                **approvals_dict,
+                "confirmed_items": approved_items_copy,
+                "deliverables": [
+                    {"text": c["requirement"], "completed": False}
+                    for c in approved_items_copy
+                    if c.get("approved") is True
+                ],
+            }
+            update_analysis(
+                created.id,
+                HistoryUpdateRequest(
+                    approvals_json=updated_approvals,
+                    status="approved" if approved_now > 0 else "in_review",
+                ),
+                user_id=demo_user_id,
+                version_source="approval",
+                version_label=f"Approved {approved_now} baseline requirements (budget & deadline)",
+            )
+
+    return seeded_now
+
+
+def restore_demo_data() -> int:
+    """Delete all analyses in the demo account and re-seed the 3 fresh sample analyses."""
+    return init_demo_account(force_reseed=True)
 
 
 def _mask_email(email: str) -> str:

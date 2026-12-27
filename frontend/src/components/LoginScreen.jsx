@@ -39,6 +39,7 @@ export function LoginScreen({ onAuthenticated, onContinueWithoutSaving }) {
   const [resetMessage, setResetMessage] = useState('');
   const [resetDeliveryMode, setResetDeliveryMode] = useState('');
   const [isSendingReset, setIsSendingReset] = useState(false);
+  const [isEnteringDemo, setIsEnteringDemo] = useState(false);
   const [demoInfo, setDemoInfo] = useState(null);
 
   useEffect(() => {
@@ -84,6 +85,24 @@ export function LoginScreen({ onAuthenticated, onContinueWithoutSaving }) {
       setError(err?.message || 'Unable to send password reset link.');
     } finally {
       setIsSendingReset(false);
+    }
+  };
+
+  const handleEnterAsReviewer = async () => {
+    if (!demoInfo?.enabled || !demoInfo.email || !demoInfo.password || isEnteringDemo) {
+      return;
+    }
+    setError('');
+    setWrongPasswordOffered(false);
+    setResetMessage('');
+    setIsEnteringDemo(true);
+    try {
+      const user = await loginWithPassword(demoInfo.email, demoInfo.password);
+      onAuthenticated(user);
+    } catch (err) {
+      setError(err?.message || 'Unable to sign in to the reviewer demo account.');
+    } finally {
+      setIsEnteringDemo(false);
     }
   };
 
@@ -174,6 +193,44 @@ export function LoginScreen({ onAuthenticated, onContinueWithoutSaving }) {
           </p>
         </div>
 
+        {/* Prominent Reviewer Access box at top, above the fold */}
+        {demoInfo?.enabled && mode !== 'forgot' && (
+          <div
+            className="reviewer-access-box demo-info-banner"
+            role="region"
+            aria-label="Reviewer access"
+            data-testid="demo-info-banner"
+          >
+            <div className="reviewer-access-heading">
+              <ShieldCheck size={15} aria-hidden="true" />
+              <strong>Reviewer access</strong>
+            </div>
+            <div className="reviewer-creds-line">
+              Examiner access: <strong>{demoInfo.email}</strong> /{' '}
+              <strong>{demoInfo.password}</strong>.
+            </div>
+            <button
+              type="button"
+              className="btn btn-primary login-submit-btn"
+              onClick={handleEnterAsReviewer}
+              disabled={isSubmitting || isSendingReset || isEnteringDemo}
+              data-testid="enter-as-reviewer-btn"
+            >
+              {isEnteringDemo ? (
+                <>
+                  <Loader2 size={15} className="spin" aria-hidden="true" />
+                  Entering reviewer demo...
+                </>
+              ) : (
+                'Enter as reviewer (one click)'
+              )}
+            </button>
+            <p className="reviewer-shared-note">
+              Shared demo account: do not enter confidential information.
+            </p>
+          </div>
+        )}
+
         {/* Two Tabs: Log in | Create account */}
         {mode !== 'forgot' && (
           <div className="auth-tablist" role="tablist" aria-label="Authentication mode">
@@ -197,14 +254,6 @@ export function LoginScreen({ onAuthenticated, onContinueWithoutSaving }) {
             >
               Create account
             </button>
-          </div>
-        )}
-
-        {demoInfo?.enabled && mode !== 'forgot' && (
-          <div className="demo-info-banner" role="note" data-testid="demo-info-banner">
-            Examiner access: <strong>{demoInfo.email}</strong> /{' '}
-            <strong>{demoInfo.password}</strong>. Shared demo account: do not enter
-            confidential information.
           </div>
         )}
 

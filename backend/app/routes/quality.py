@@ -13,6 +13,8 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Response, status
 
+from app.eval.run import MIN_INDEPENDENT_SAMPLES
+
 router = APIRouter(prefix="/api/public", tags=["public-quality"])
 
 
@@ -33,7 +35,6 @@ def _pick_latest_results_file(results_dir: Path) -> Path | None:
     )
     if not json_files:
         return None
-    # Prefer timestamped/final result files over temporary baseline_before.json if both exist
     non_baseline = [p for p in json_files if not p.name.startswith("baseline_")]
     candidates = non_baseline if non_baseline else json_files
     return candidates[-1]
@@ -65,15 +66,40 @@ def get_public_quality_report(response: Response) -> dict[str, Any]:
             detail="Saved evaluation report has an invalid format.",
         )
 
+    testset_size = int(data.get("testset_size", 0) or 0)
+    datasets = data.get("datasets") if isinstance(data.get("datasets"), dict) else None
+    heldout_ds = datasets.get("held_out") if datasets else None
+    if "insufficient_evaluation_data" in data:
+        insufficient = bool(data["insufficient_evaluation_data"])
+    elif heldout_ds is not None:
+        insufficient = int(heldout_ds.get("testset_size", 0) or 0) < MIN_INDEPENDENT_SAMPLES
+    else:
+        insufficient = testset_size == 0
+
     return {
         "source_file": latest.name,
         "run_date": data.get("run_date"),
         "model": data.get("model"),
         "mode": data.get("mode"),
-        "testset_size": data.get("testset_size", 0),
+        "dataset_type": data.get("dataset_type", "development"),
+        "dataset_version": data.get("dataset_version"),
+        "dataset_sha256": data.get("dataset_sha256"),
+        "dataset_origin": data.get("dataset_origin", "hand_labelled_single_reviewer"),
+        "review_status": data.get("review_status", "reviewed"),
+        "prompt_version": data.get("prompt_version"),
+        "rules_version": data.get("rules_version"),
+        "insufficient_evaluation_data": insufficient,
+        "min_independent_samples": data.get("min_independent_samples", MIN_INDEPENDENT_SAMPLES),
+        "testset_size": testset_size,
         "matching_rule": data.get("matching_rule"),
         "category_counts": data.get("category_counts", {}),
+        "domain_counts": data.get("domain_counts", {}),
         "summary": data.get("summary", {}),
+        "pass_comparison": data.get("pass_comparison"),
+        "per_category": data.get("per_category", {}),
+        "fp_fn_breakdown": data.get("fp_fn_breakdown"),
+        "datasets": datasets,
+        "leakage_check": data.get("leakage_check"),
         "before_after": data.get("before_after"),
         "failures": data.get("failures", []),
         "limitations": data.get("limitations"),
