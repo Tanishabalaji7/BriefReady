@@ -85,3 +85,46 @@ class DemoInfoResponse(BaseModel):
     enabled: bool = False
     email: Optional[str] = None
     password: Optional[str] = None
+
+
+class ForgotPasswordPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: str = Field(..., min_length=3, max_length=254)
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, value: str) -> str:
+        return _normalize_and_validate_email(value)
+
+
+class ForgotPasswordResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    message: str
+    delivery_mode: str = "console"
+
+
+class ResetTokenStatusResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    valid: bool = True
+    masked_email: str
+
+
+class ResetPasswordPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    token: str = Field(..., min_length=16, max_length=256)
+    new_password: str = Field(...)
+
+    @field_validator("new_password")
+    @classmethod
+    def validate_new_password(cls, value: str) -> str:
+        return _validate_password_bounds(value)
+
+
+class ResetPasswordResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    message: str

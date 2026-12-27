@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-import sqlite3
 from io import BytesIO
 
 import pytest
@@ -11,6 +10,7 @@ from fastapi.testclient import TestClient
 from pypdf import PdfReader
 
 from app.main import app
+from app.services.database import connect, get_database_backend, init_db
 from app.services.history_store import init_history_db
 
 PORTFOLIO_TEXT = (
@@ -28,6 +28,18 @@ def isolated_db(tmp_path, monkeypatch):
     monkeypatch.setenv("BRIEFREADY_DB_PATH", str(db_file))
     monkeypatch.setenv("SESSION_SECRET", "per-user-history-test-secret-012345")
     monkeypatch.delenv("SMTP_HOST", raising=False)
+    init_db()
+    if get_database_backend() == "postgres":
+        with connect() as conn:
+            conn.execute("DELETE FROM clarification_answers")
+            conn.execute("DELETE FROM clarification_links")
+            conn.execute("DELETE FROM clarification_rate_limits")
+            conn.execute("DELETE FROM scope_comparisons")
+            conn.execute("DELETE FROM analysis_versions")
+            conn.execute("DELETE FROM password_reset_tokens")
+            conn.execute("DELETE FROM analyses")
+            conn.execute("DELETE FROM login_attempts")
+            conn.execute("DELETE FROM users")
     yield db_file
 
 
@@ -132,7 +144,13 @@ def test_history_requires_authentication_for_all_endpoints():
 
 def test_non_breaking_migration_hides_legacy_null_user_rows(isolated_db):
     # Create a legacy analyses table WITHOUT user_id and insert a pre-existing row
-    with sqlite3.connect(str(isolated_db)) as conn:
+    with connect() as conn:
+        conn.execute("DROP TABLE IF EXISTS clarification_answers")
+        conn.execute("DROP TABLE IF EXISTS clarification_links")
+        conn.execute("DROP TABLE IF EXISTS scope_comparisons")
+        conn.execute("DROP TABLE IF EXISTS analysis_versions")
+        conn.execute("DROP TABLE IF EXISTS analyses")
+        conn.execute("DELETE FROM schema_migrations WHERE version IN (2, 3, 4, 5)")
         conn.execute(
             """
             CREATE TABLE analyses (
@@ -150,17 +168,30 @@ def test_non_breaking_migration_hides_legacy_null_user_rows(isolated_db):
         conn.execute(
             """
             INSERT INTO analyses (id, created_at, updated_at, title, original_text, result_json, approvals_json, status)
-            VALUES ('legacy-row-1', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00', 'Legacy Row', 'Old request', NULL, '{}', 'in_review')
-            """
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "legacy-row-1",
+                "2026-01-01T00:00:00+00:00",
+                "2026-01-01T00:00:00+00:00",
+                "Legacy Row",
+                "Old request",
+                None,
+                "{}",
+                "in_review",
+            ),
         )
         conn.commit()
 
-    # Run migration
+    # Run versioned migration
     init_history_db()
 
-    with sqlite3.connect(str(isolated_db)) as conn:
-        row = conn.execute("SELECT id, user_id FROM analyses WHERE id = 'legacy-row-1'").fetchone()
-    assert row == ("legacy-row-1", None)
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT id, user_id FROM analyses WHERE id = ?", ("legacy-row-1",)
+        ).fetchone()
+    assert row is not None
+    assert (row["id"], row["user_id"]) == ("legacy-row-1", None)
 
     # Logged-in user must never see legacy NULL user_id rows
     client_a = _login_client("a@test.com")

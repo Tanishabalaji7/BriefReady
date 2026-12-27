@@ -1,17 +1,22 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
+  ArrowLeft,
+  CheckCircle2,
   Eye,
   EyeOff,
+  KeyRound,
   Loader2,
   Lock,
   Mail,
+  Send,
   ShieldCheck,
 } from 'lucide-react';
 import {
   getDemoAccountInfo,
   loginWithPassword,
   registerAccount,
+  requestPasswordReset,
 } from '../services/api';
 
 function utf8ByteLength(str) {
@@ -22,7 +27,7 @@ function utf8ByteLength(str) {
 }
 
 export function LoginScreen({ onAuthenticated, onContinueWithoutSaving }) {
-  const [mode, setMode] = useState('login'); // 'login' | 'register'
+  const [mode, setMode] = useState('login'); // 'login' | 'register' | 'forgot'
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -30,6 +35,10 @@ export function LoginScreen({ onAuthenticated, onContinueWithoutSaving }) {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [wrongPasswordOffered, setWrongPasswordOffered] = useState(false);
+  const [resetMessage, setResetMessage] = useState('');
+  const [resetDeliveryMode, setResetDeliveryMode] = useState('');
+  const [isSendingReset, setIsSendingReset] = useState(false);
   const [demoInfo, setDemoInfo] = useState(null);
 
   useEffect(() => {
@@ -47,7 +56,35 @@ export function LoginScreen({ onAuthenticated, onContinueWithoutSaving }) {
   const handleSwitchMode = (nextMode) => {
     setMode(nextMode);
     setError('');
+    setWrongPasswordOffered(false);
+    setResetMessage('');
+    setResetDeliveryMode('');
     setConfirmPassword('');
+  };
+
+  const triggerResetEmail = async (targetEmail) => {
+    const cleaned = String(targetEmail || '').trim().toLowerCase();
+    if (!cleaned || !cleaned.includes('@')) {
+      setError('Please enter a valid email address to receive a password reset link.');
+      return;
+    }
+    setError('');
+    setResetMessage('');
+    setResetDeliveryMode('');
+    setIsSendingReset(true);
+    try {
+      const res = await requestPasswordReset(cleaned);
+      setResetMessage(
+        res?.message ||
+          'If an account exists for that email, a password reset link has been sent.'
+      );
+      setResetDeliveryMode(res?.delivery_mode || '');
+      setWrongPasswordOffered(false);
+    } catch (err) {
+      setError(err?.message || 'Unable to send password reset link.');
+    } finally {
+      setIsSendingReset(false);
+    }
   };
 
   const handleSubmit = async (e) => {
@@ -55,6 +92,11 @@ export function LoginScreen({ onAuthenticated, onContinueWithoutSaving }) {
     const cleanedEmail = email.trim().toLowerCase();
     if (!cleanedEmail || !cleanedEmail.includes('@')) {
       setError('Please enter a valid email address.');
+      return;
+    }
+
+    if (mode === 'forgot') {
+      await triggerResetEmail(cleanedEmail);
       return;
     }
 
@@ -83,6 +125,9 @@ export function LoginScreen({ onAuthenticated, onContinueWithoutSaving }) {
     }
 
     setError('');
+    setWrongPasswordOffered(false);
+    setResetMessage('');
+    setResetDeliveryMode('');
     setIsSubmitting(true);
     try {
       const user =
@@ -91,10 +136,13 @@ export function LoginScreen({ onAuthenticated, onContinueWithoutSaving }) {
           : await loginWithPassword(cleanedEmail, password);
       onAuthenticated(user);
     } catch (err) {
-      setError(
+      const errMsg =
         err?.message ||
-          (mode === 'register' ? 'Unable to create account.' : 'Wrong email or password.')
-      );
+        (mode === 'register' ? 'Unable to create account.' : 'Wrong email or password.');
+      setError(errMsg);
+      if (mode === 'login' && /wrong email or password/i.test(errMsg)) {
+        setWrongPasswordOffered(true);
+      }
     } finally {
       setIsSubmitting(false);
     }
@@ -113,39 +161,46 @@ export function LoginScreen({ onAuthenticated, onContinueWithoutSaving }) {
             BriefReady Account
           </div>
           <h2 className="login-title">
-            {mode === 'login' ? 'Log in to BriefReady' : 'Create your account'}
+            {mode === 'forgot'
+              ? 'Reset your password'
+              : mode === 'login'
+                ? 'Log in to BriefReady'
+                : 'Create your account'}
           </h2>
           <p className="login-subtitle">
-            Save your client requirement analyses, approvals, and briefs privately to your
-            account.
+            {mode === 'forgot'
+              ? 'Enter your account email and we will send a single-use link to change your password.'
+              : 'Save your client requirement analyses, approvals, and briefs privately to your account.'}
           </p>
         </div>
 
         {/* Two Tabs: Log in | Create account */}
-        <div className="auth-tablist" role="tablist" aria-label="Authentication mode">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'login'}
-            className={`auth-tab ${mode === 'login' ? 'is-active' : ''}`}
-            onClick={() => handleSwitchMode('login')}
-            data-testid="tab-login"
-          >
-            Log in
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'register'}
-            className={`auth-tab ${mode === 'register' ? 'is-active' : ''}`}
-            onClick={() => handleSwitchMode('register')}
-            data-testid="tab-register"
-          >
-            Create account
-          </button>
-        </div>
+        {mode !== 'forgot' && (
+          <div className="auth-tablist" role="tablist" aria-label="Authentication mode">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'login'}
+              className={`auth-tab ${mode === 'login' ? 'is-active' : ''}`}
+              onClick={() => handleSwitchMode('login')}
+              data-testid="tab-login"
+            >
+              Log in
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'register'}
+              className={`auth-tab ${mode === 'register' ? 'is-active' : ''}`}
+              onClick={() => handleSwitchMode('register')}
+              data-testid="tab-register"
+            >
+              Create account
+            </button>
+          </div>
+        )}
 
-        {demoInfo?.enabled && (
+        {demoInfo?.enabled && mode !== 'forgot' && (
           <div className="demo-info-banner" role="note" data-testid="demo-info-banner">
             Examiner access: <strong>{demoInfo.email}</strong> /{' '}
             <strong>{demoInfo.password}</strong>. Shared demo account: do not enter
@@ -166,44 +221,58 @@ export function LoginScreen({ onAuthenticated, onContinueWithoutSaving }) {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@studio.com"
-                disabled={isSubmitting}
+                disabled={isSubmitting || isSendingReset}
                 data-testid="login-email-input"
               />
             </div>
           </div>
 
-          <div className="field-group">
-            <label htmlFor="login-password-input">Password</label>
-            <div className="login-input-wrap">
-              <Lock size={16} className="login-input-icon" aria-hidden="true" />
-              <input
-                id="login-password-input"
-                type={showPassword ? 'text' : 'password'}
-                autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-                className="text-input login-input login-password-input"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder={
-                  mode === 'register' ? 'At least 8 characters' : 'Enter your password'
-                }
-                disabled={isSubmitting}
-                data-testid="login-password-input"
-              />
-              <button
-                type="button"
-                className="password-visibility-btn"
-                onClick={() => setShowPassword((prev) => !prev)}
-                aria-label={showPassword ? 'Hide password' : 'Show password'}
-                data-testid="toggle-password-visibility"
-              >
-                {showPassword ? (
-                  <EyeOff size={16} aria-hidden="true" />
-                ) : (
-                  <Eye size={16} aria-hidden="true" />
+          {mode !== 'forgot' && (
+            <div className="field-group">
+              <div className="password-label-row">
+                <label htmlFor="login-password-input">Password</label>
+                {mode === 'login' && (
+                  <button
+                    type="button"
+                    className="forgot-link-btn"
+                    onClick={() => handleSwitchMode('forgot')}
+                    data-testid="forgot-password-link"
+                  >
+                    Forgot password?
+                  </button>
                 )}
-              </button>
+              </div>
+              <div className="login-input-wrap">
+                <Lock size={16} className="login-input-icon" aria-hidden="true" />
+                <input
+                  id="login-password-input"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                  className="text-input login-input login-password-input"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={
+                    mode === 'register' ? 'At least 8 characters' : 'Enter your password'
+                  }
+                  disabled={isSubmitting || isSendingReset}
+                  data-testid="login-password-input"
+                />
+                <button
+                  type="button"
+                  className="password-visibility-btn"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  data-testid="toggle-password-visibility"
+                >
+                  {showPassword ? (
+                    <EyeOff size={16} aria-hidden="true" />
+                  ) : (
+                    <Eye size={16} aria-hidden="true" />
+                  )}
+                </button>
+              </div>
             </div>
-          </div>
+          )}
 
           {mode === 'register' && (
             <div className="field-group">
@@ -253,16 +322,70 @@ export function LoginScreen({ onAuthenticated, onContinueWithoutSaving }) {
             </div>
           )}
 
+          {wrongPasswordOffered && email.trim() && (
+            <div className="reset-shortcut-box" data-testid="wrong-password-reset-offer">
+              <span>Forgot your password? We can email you a reset link to change it.</span>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={isSendingReset}
+                onClick={() => triggerResetEmail(email)}
+                data-testid="send-reset-from-error-btn"
+              >
+                {isSendingReset ? (
+                  <>
+                    <Loader2 size={14} className="spin" aria-hidden="true" />
+                    Sending link...
+                  </>
+                ) : (
+                  <>
+                    <Send size={14} aria-hidden="true" />
+                    Send reset link to {email.trim().toLowerCase()}
+                  </>
+                )}
+              </button>
+            </div>
+          )}
+
+          {resetMessage && (
+            <div
+              className="reset-success-banner"
+              role="status"
+              data-testid="reset-link-sent-banner"
+            >
+              <CheckCircle2 size={16} style={{ flexShrink: 0, marginTop: '2px' }} aria-hidden="true" />
+              <div>
+                <strong>Reset link sent</strong>
+                <p style={{ margin: '0.2rem 0 0' }}>{resetMessage}</p>
+                {resetDeliveryMode === 'console' && (
+                  <p className="reset-dev-hint">
+                    Note: Email provider (SMTP / Resend) is not configured on this server yet —
+                    the reset link has been printed to the server logs.
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+
           <button
             type="submit"
             className="btn btn-primary login-submit-btn"
-            disabled={isSubmitting}
+            disabled={isSubmitting || isSendingReset}
             data-testid="auth-submit-btn"
           >
-            {isSubmitting ? (
+            {isSubmitting || isSendingReset ? (
               <>
                 <Loader2 size={15} className="spin" aria-hidden="true" />
-                {mode === 'login' ? 'Logging in...' : 'Creating account...'}
+                {mode === 'forgot'
+                  ? 'Sending reset link...'
+                  : mode === 'login'
+                    ? 'Logging in...'
+                    : 'Creating account...'}
+              </>
+            ) : mode === 'forgot' ? (
+              <>
+                <KeyRound size={15} aria-hidden="true" />
+                Send password reset link
               </>
             ) : mode === 'login' ? (
               'Log in'
@@ -271,10 +394,22 @@ export function LoginScreen({ onAuthenticated, onContinueWithoutSaving }) {
             )}
           </button>
 
-          <p className="login-demo-note" data-testid="no-password-reset-note">
-            There is no password reset in this demo. If you forget it, create a new account
-            with another email.
-          </p>
+          {mode === 'forgot' ? (
+            <button
+              type="button"
+              className="btn btn-secondary login-submit-btn"
+              onClick={() => handleSwitchMode('login')}
+              data-testid="back-to-login-btn"
+            >
+              <ArrowLeft size={15} aria-hidden="true" />
+              Back to Log in
+            </button>
+          ) : (
+            <p className="login-demo-note" data-testid="password-reset-hint">
+              Forgot your password? Use <strong>Forgot password?</strong> above to receive a
+              password change link by email.
+            </p>
+          )}
         </form>
 
         <div className="login-divider">
@@ -285,7 +420,7 @@ export function LoginScreen({ onAuthenticated, onContinueWithoutSaving }) {
           type="button"
           className="btn btn-secondary login-submit-btn"
           onClick={onContinueWithoutSaving}
-          disabled={isSubmitting}
+          disabled={isSubmitting || isSendingReset}
           data-testid="continue-without-saving-btn"
         >
           Continue without saving

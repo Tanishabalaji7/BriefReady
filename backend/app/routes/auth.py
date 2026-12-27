@@ -2,27 +2,40 @@
 
 from __future__ import annotations
 
+import os
+
 from fastapi import APIRouter, HTTPException, Request, Response, status
 
 from app.schemas.auth import (
     DemoInfoResponse,
+    ForgotPasswordPayload,
+    ForgotPasswordResponse,
     LoginPayload,
     LogoutResponse,
     RegisterPayload,
+    ResetPasswordPayload,
+    ResetPasswordResponse,
+    ResetTokenStatusResponse,
     UserResponse,
 )
 from app.services.auth_store import (
     SESSION_COOKIE_NAME,
     SESSION_DURATION_SECONDS,
+    DemoAccountProtectedError,
     EmailAlreadyExistsError,
     InvalidCredentialsError,
+    InvalidResetTokenError,
     RateLimitExceededError,
     authenticate_user,
+    complete_password_reset,
     create_session_token,
     get_demo_info,
     register_user,
+    request_password_reset,
+    validate_password_reset_token,
     verify_session_token,
 )
+from app.services.mailer import EmailDeliveryError
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -33,9 +46,16 @@ def _is_localhost_request(request: Request) -> bool:
 
 
 def _extract_client_ip(request: Request) -> str:
+    """Extract the real client IP behind a reverse proxy (X-Forwarded-For / X-Real-IP / client.host)."""
     forwarded = request.headers.get("x-forwarded-for", "").strip()
     if forwarded:
-        return forwarded.split(",")[0].strip()
+        for part in forwarded.split(","):
+            candidate = part.strip()
+            if candidate:
+                return candidate
+    real_ip = request.headers.get("x-real-ip", "").strip()
+    if real_ip:
+        return real_ip
     if request.client and request.client.host:
         return request.client.host
     return "unknown"
@@ -153,3 +173,94 @@ def post_logout(request: Request, response: Response) -> LogoutResponse:
         secure=not _is_localhost_request(request),
     )
     return LogoutResponse(logged_out=True)
+
+
+def _resolve_reset_base_url(request: Request) -> str:
+    configured = os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/")
+    if configured:
+        return configured
+    return str(request.base_url).rstrip("/")
+
+
+@router.post(
+    "/forgot-password",
+    response_model=ForgotPasswordResponse,
+    status_code=status.HTTP_200_OK,
+)
+def post_forgot_password(
+    payload: ForgotPasswordPayload,
+    request: Request,
+) -> ForgotPasswordResponse:
+    """Send a single-use password reset link to the specified email address."""
+    client_ip = _extract_client_ip(request)
+    base_url = _resolve_reset_base_url(request)
+    try:
+        message, delivery_mode = request_password_reset(
+            payload.email,
+            base_url=base_url,
+            client_ip=client_ip,
+        )
+    except DemoAccountProtectedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+    except RateLimitExceededError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(exc),
+        ) from exc
+    except EmailDeliveryError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        ) from exc
+
+    return ForgotPasswordResponse(message=message, delivery_mode=delivery_mode)
+
+
+@router.get(
+    "/reset-password/{token}",
+    response_model=ResetTokenStatusResponse,
+    status_code=status.HTTP_200_OK,
+)
+def get_reset_password_status(
+    token: str,
+    response: Response,
+) -> ResetTokenStatusResponse:
+    """Verify whether a password reset token is valid and return the masked email."""
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    try:
+        masked_email = validate_password_reset_token(token)
+    except InvalidResetTokenError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_410_GONE,
+            detail=str(exc),
+        ) from exc
+    return ResetTokenStatusResponse(valid=True, masked_email=masked_email)
+
+
+@router.post(
+    "/reset-password",
+    response_model=ResetPasswordResponse,
+    status_code=status.HTTP_200_OK,
+)
+def post_reset_password(
+    payload: ResetPasswordPayload,
+    response: Response,
+) -> ResetPasswordResponse:
+    """Replace the user's old password using a valid single-use reset token."""
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        complete_password_reset(payload.token, payload.new_password)
+    except InvalidResetTokenError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_410_GONE,
+            detail=str(exc),
+        ) from exc
+    return ResetPasswordResponse(
+        message="Your password has been updated. You can now log in with your new password."
+    )

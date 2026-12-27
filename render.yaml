@@ -1,11 +1,21 @@
-# One-click unified Full-Stack deployment blueprint for Render (Frontend + FastAPI + SQLite)
+# One-click unified Full-Stack deployment blueprint for Render (Frontend + FastAPI + PostgreSQL)
+databases:
+  - name: briefready-db
+    plan: free
+    databaseName: briefready
+    user: briefready
+
 services:
   - type: web
     name: briefready
     runtime: docker
     dockerfilePath: ./Dockerfile
-    healthCheckPath: /api/health
+    healthCheckPath: /healthz
     envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: briefready-db
+          property: connectionString
       - key: GEMINI_API_KEY
         sync: false
       - key: GEMINI_MODEL
@@ -16,10 +26,12 @@ services:
         value: "50000"
       - key: LOG_LEVEL
         value: INFO
+      - key: FORWARDED_ALLOW_IPS
+        value: "*"
+      - key: PUBLIC_BASE_URL
+        sync: false
       - key: SESSION_SECRET
-        generateValue: true
-      - key: BRIEFREADY_DB_PATH
-        value: /app/data/briefready.db
+        sync: false
       - key: DEMO_EMAIL
         sync: false
       - key: DEMO_PASSWORD

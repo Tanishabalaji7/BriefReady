@@ -150,6 +150,35 @@ function createPasswordAuthHistoryMock({ demoInfo = { enabled: false } } = {}) {
       return { ok: true, status: 200, json: async () => ({ logged_out: true }) };
     }
 
+    if (u.includes('/api/auth/forgot-password') && method === 'POST') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          message:
+            'If an account exists for that email, a password reset link has been sent. Please check your inbox and spam folder.',
+          delivery_mode: 'smtp',
+        }),
+      };
+    }
+
+    if (u.includes('/api/auth/reset-password/') && method === 'GET') {
+      return { ok: true, status: 200, json: async () => ({ valid: true, masked_email: 'a***a@test.com' }) };
+    }
+
+    if (u.includes('/api/auth/reset-password') && method === 'POST') {
+      const body = JSON.parse(opts.body);
+      const entry = users.get('a@test.com');
+      if (entry) entry.password = body.new_password;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          message: 'Your password has been updated. You can now log in with your new password.',
+        }),
+      };
+    }
+
     if (u.includes('/api/analyze') && method === 'POST') {
       return { ok: true, status: 200, json: async () => PORTFOLIO_ANALYSIS };
     }
@@ -291,10 +320,11 @@ describe('Email + Password Login, Demo Banner, Left Sidebar & Per-User History',
       expect(screen.getByTestId('login-screen')).toBeInTheDocument();
     });
 
-    // Shows password-reset note & examiner demo banner
-    expect(screen.getByTestId('no-password-reset-note')).toHaveTextContent(
-      'There is no password reset in this demo. If you forget it, create a new account with another email.'
+    // Shows password-reset hint & examiner demo banner
+    expect(screen.getByTestId('password-reset-hint')).toHaveTextContent(
+      'Forgot your password?'
     );
+    expect(screen.getByTestId('forgot-password-link')).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.getByTestId('demo-info-banner')).toHaveTextContent(
         'Examiner access: demo@briefready.test / DemoPassword123. Shared demo account: do not enter confidential information.'
@@ -351,6 +381,12 @@ describe('Email + Password Login, Demo Banner, Left Sidebar & Per-User History',
     await user.click(screen.getByTestId('auth-submit-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('login-error')).toHaveTextContent('Wrong email or password.');
+    });
+    // Wrong password immediately offers one-click reset link to that email
+    expect(screen.getByTestId('wrong-password-reset-offer')).toBeInTheDocument();
+    await user.click(screen.getByTestId('send-reset-from-error-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('reset-link-sent-banner')).toHaveTextContent('Reset link sent');
     });
 
     await user.clear(screen.getByTestId('login-password-input'));
@@ -476,5 +512,46 @@ describe('Email + Password Login, Demo Banner, Left Sidebar & Per-User History',
     await waitFor(() => {
       expect(screen.getByTestId('evidence-failed-C1')).toHaveTextContent('Evidence check failed');
     });
+  });
+
+  it('renders /reset-password/:token and lets the user change their password cleanly', async () => {
+    window.history.replaceState(null, '', '/reset-password/test-reset-token-1234567890');
+    const fetchMock = vi.fn(async (url, opts = {}) => {
+      const u = String(url);
+      const method = (opts.method || 'GET').toUpperCase();
+      if (u.includes('/api/auth/reset-password/') && method === 'GET') {
+        return { ok: true, status: 200, json: async () => ({ valid: true, masked_email: 't***7@gmail.com' }) };
+      }
+      if (u.includes('/api/auth/reset-password') && method === 'POST') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            message: 'Your password has been updated. You can now log in with your new password.',
+          }),
+        };
+      }
+      throw new Error(`Unexpected fetch: ${method} ${u}`);
+    });
+    global.fetch = fetchMock;
+    const user = userEvent.setup();
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('reset-new-password-input')).toBeInTheDocument();
+    });
+    expect(screen.getByText('t***7@gmail.com')).toBeInTheDocument();
+
+    await user.type(screen.getByTestId('reset-new-password-input'), 'NewSecurePass2026!');
+    await user.type(screen.getByTestId('reset-confirm-password-input'), 'NewSecurePass2026!');
+    await user.click(screen.getByTestId('reset-submit-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('reset-success')).toHaveTextContent('Your password has been updated');
+    });
+    expect(screen.getByTestId('reset-goto-login-link')).toHaveAttribute('href', '/');
+
+    window.history.replaceState(null, '', '/');
   });
 });

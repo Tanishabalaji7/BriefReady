@@ -48,6 +48,7 @@ class HistorySummary(BaseModel):
     approved_count: int = 0
     has_results: bool = False
     matched_snippet: Optional[str] = None
+    pending_scope_changes: int = 0
 
 
 class HistoryRecord(BaseModel):

@@ -515,7 +515,9 @@ def test_never_empty_pending_dependency_check_regenerates_when_gemini_returns_em
     ]
 
     with patch("app.services.gemini_analyzer.genai.Client", return_value=fake_client):
-        res = run_analysis_pipeline(text, _make_settings(api_key="test-fake-key"))
+        res = run_analysis_pipeline(
+            text, _make_settings(api_key="test-fake-key"), include_verification=False
+        )
 
     # Must have regenerated once (2 Gemini calls total)
     assert fake_client.models.generate_content.call_count == 2
@@ -817,7 +819,9 @@ def test_gemini_structured_output_config_and_retry_behavior():
         SimpleNamespace(text=json.dumps(valid_payload)),
     ]
     with patch("app.services.gemini_analyzer.genai.Client", return_value=fake_client):
-        res = run_analysis_pipeline("I need a new website.", _make_settings(api_key="test-key"))
+        res = run_analysis_pipeline(
+            "I need a new website.", _make_settings(api_key="test-key"), include_verification=False
+        )
 
     assert res.analysis_mode == "gemini"
     assert fake_client.models.generate_content.call_count == 2
@@ -834,7 +838,9 @@ def test_gemini_structured_output_config_and_retry_behavior():
     with patch("app.services.gemini_analyzer.genai.Client", return_value=fake_fail), patch(
         "app.services.gemini_analyzer.time.sleep"
     ):
-        res_fb = run_analysis_pipeline("I need a new website.", _make_settings(api_key="test-key"))
+        res_fb = run_analysis_pipeline(
+            "I need a new website.", _make_settings(api_key="test-key"), include_verification=False
+        )
     assert res_fb.analysis_mode == "fallback"
     assert fake_fail.models.generate_content.call_count == 2
 
@@ -843,7 +849,9 @@ def test_gemini_structured_output_config_and_retry_behavior():
     fake_perm = MagicMock()
     fake_perm.models.generate_content.side_effect = perm_exc
     with patch("app.services.gemini_analyzer.genai.Client", return_value=fake_perm):
-        res_perm = run_analysis_pipeline("I need a new website.", _make_settings(api_key="bad-key"))
+        res_perm = run_analysis_pipeline(
+            "I need a new website.", _make_settings(api_key="bad-key"), include_verification=False
+        )
     assert res_perm.analysis_mode == "fallback"
     assert fake_perm.models.generate_content.call_count == 1
 
@@ -1054,7 +1062,9 @@ def test_gemini_invalid_response_parsed_dict_triggers_schema_retry_and_fallback(
         SimpleNamespace(parsed=valid_parsed, text=None),
     ]
     with patch("app.services.gemini_analyzer.genai.Client", return_value=fake_retry_ok):
-        res_ok = run_analysis_pipeline("I need a website.", _make_settings(api_key="test-key"))
+        res_ok = run_analysis_pipeline(
+            "I need a website.", _make_settings(api_key="test-key"), include_verification=False
+        )
     assert res_ok.analysis_mode == "gemini"
     assert fake_retry_ok.models.generate_content.call_count == 2
     second_prompt = fake_retry_ok.models.generate_content.call_args_list[1].kwargs["contents"]
@@ -1067,7 +1077,9 @@ def test_gemini_invalid_response_parsed_dict_triggers_schema_retry_and_fallback(
         SimpleNamespace(parsed=invalid_parsed, text=None),
     ]
     with patch("app.services.gemini_analyzer.genai.Client", return_value=fake_retry_fail):
-        res_fb = run_analysis_pipeline("I need a website.", _make_settings(api_key="test-key"))
+        res_fb = run_analysis_pipeline(
+            "I need a website.", _make_settings(api_key="test-key"), include_verification=False
+        )
     assert res_fb.analysis_mode == "fallback"
     assert fake_retry_fail.models.generate_content.call_count == 2
 

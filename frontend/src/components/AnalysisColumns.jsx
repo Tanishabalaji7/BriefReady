@@ -15,6 +15,7 @@ export function AnalysisColumns({
   conflictCount,
   missingItems,
   questions,
+  verification = null,
   selectedItemId,
   selectionSource,
   onSelectCard,
@@ -24,6 +25,20 @@ export function AnalysisColumns({
 }) {
   const panelBodyRef = useRef(null);
   const [draftAnswers, setDraftAnswers] = useState({});
+
+  const verdictById = {};
+  const overlapById = {};
+  if (verification?.status === 'completed') {
+    for (const v of verification.verdicts || []) {
+      if (v && v.item_id) verdictById[v.item_id] = v;
+    }
+    for (const ov of verification.overlaps || []) {
+      if (!ov || !Array.isArray(ov.item_ids)) continue;
+      for (const iid of ov.item_ids) {
+        if (!overlapById[iid]) overlapById[iid] = ov;
+      }
+    }
+  }
 
   // Source -> Card scroll tracing (re-runs after activeTab switches to reveal target card)
   useEffect(() => {
@@ -184,6 +199,10 @@ export function AnalysisColumns({
                 const hasSpan =
                   typeof item.start === 'number' && typeof item.end === 'number';
                 const isSelected = selectedItemId === item.id;
+                const verdict = verdictById[item.id];
+                const isWeakVerdict =
+                  verdict && (verdict.verdict === 'weak' || verdict.verdict === 'unsupported');
+                const overlap = overlapById[item.id];
 
                 return (
                   <article
@@ -213,6 +232,32 @@ export function AnalysisColumns({
                             Evidence check failed
                           </span>
                         )}
+                        {item.in_conflict && (
+                          <span
+                            className="tag-badge tag-contradiction"
+                            data-testid={`in-conflict-${item.id}`}
+                          >
+                            In conflict
+                          </span>
+                        )}
+                        {isWeakVerdict && (
+                          <span
+                            className="tag-badge tag-unclear"
+                            title={verdict.reason}
+                            data-testid={`verification-weak-${item.id}`}
+                          >
+                            Verification: weak support
+                          </span>
+                        )}
+                        {overlap && (
+                          <span
+                            className="tag-badge tag-pending"
+                            title={overlap.reason}
+                            data-testid={`verification-overlap-${item.id}`}
+                          >
+                            Possible duplicate
+                          </span>
+                        )}
                       </div>
                       <span
                         className={`tag-badge ${
@@ -220,11 +265,45 @@ export function AnalysisColumns({
                         }`}
                         data-testid={`status-${item.id}`}
                       >
-                        {item.approved ? 'Approved' : 'Pending Approval'}
+                        {item.approved
+                          ? 'Approved'
+                          : item.needs_reapproval
+                            ? 'Needs re-approval'
+                            : 'Pending Approval'}
                       </span>
                     </div>
 
                     <h4 className="card-requirement">{item.requirement}</h4>
+
+                    {isWeakVerdict && (
+                      <div
+                        className="verification-note-box"
+                        data-testid={`verification-reason-${item.id}`}
+                      >
+                        <strong>Verification: weak support</strong> — {verdict.reason}
+                      </div>
+                    )}
+
+                    {overlap && (
+                      <div className="verification-note-box">
+                        <strong>Possible duplicate ({overlap.item_ids.join(', ')})</strong> —{' '}
+                        {overlap.reason}
+                      </div>
+                    )}
+
+                    {item.previous_requirement && (
+                      <div className="evidence-quote">
+                        <span className="evidence-quote-label">Previous wording</span>
+                        {item.previous_requirement}
+                      </div>
+                    )}
+
+                    {item.in_conflict && item.conflict_evidence && (
+                      <div className="evidence-quote">
+                        <span className="evidence-quote-label">Conflicting follow-up statement</span>
+                        &ldquo;{item.conflict_evidence}&rdquo;
+                      </div>
+                    )}
 
                     {(!item.source_type || item.source_type === 'original') &&
                       item.evidence_phrase && (
@@ -320,6 +399,10 @@ export function AnalysisColumns({
                 const relatedQuestion = findRelatedQuestion(item.id);
                 const draft = draftAnswers[item.id] || '';
                 const hasDraft = draft.trim().length > 0;
+                const verdict = verdictById[item.id];
+                const isWeakVerdict =
+                  verdict && (verdict.verdict === 'weak' || verdict.verdict === 'unsupported');
+                const overlap = overlapById[item.id];
 
                 return (
                   <article
@@ -356,14 +439,52 @@ export function AnalysisColumns({
                             Evidence check failed
                           </span>
                         )}
+                        {isWeakVerdict && (
+                          <span
+                            className="tag-badge tag-unclear"
+                            title={verdict.reason}
+                            data-testid={`verification-weak-${item.id}`}
+                          >
+                            Verification: weak support
+                          </span>
+                        )}
+                        {overlap && (
+                          <span
+                            className="tag-badge tag-pending"
+                            title={overlap.reason}
+                            data-testid={`verification-overlap-${item.id}`}
+                          >
+                            Possible duplicate
+                          </span>
+                        )}
                       </div>
                       <span className="tag-badge tag-pending">To be confirmed</span>
                     </div>
 
                     <h4 className="card-requirement">{item.requirement}</h4>
 
+                    {isWeakVerdict && (
+                      <div
+                        className="verification-note-box"
+                        data-testid={`verification-reason-${item.id}`}
+                      >
+                        <strong>Verification: weak support</strong> — {verdict.reason}
+                      </div>
+                    )}
+
+                    {overlap && (
+                      <div className="verification-note-box">
+                        <strong>Possible duplicate ({overlap.item_ids.join(', ')})</strong> —{' '}
+                        {overlap.reason}
+                      </div>
+                    )}
+
                     <div className="evidence-quote">
-                      <span className="evidence-quote-label">Original evidence phrase</span>
+                      <span className="evidence-quote-label">
+                        {item.from_scope_change
+                          ? 'Follow-up client message evidence'
+                          : 'Original evidence phrase'}
+                      </span>
                       &ldquo;{item.evidence_phrase}&rdquo;
                     </div>
 
@@ -445,6 +566,10 @@ export function AnalysisColumns({
                 const relatedQuestion = findRelatedQuestion(item.id);
                 const draft = draftAnswers[item.id] || '';
                 const hasDraft = draft.trim().length > 0;
+                const verdict = verdictById[item.id];
+                const isWeakVerdict =
+                  verdict && (verdict.verdict === 'weak' || verdict.verdict === 'unsupported');
+                const overlap = overlapById[item.id];
 
                 return (
                   <article
@@ -457,11 +582,43 @@ export function AnalysisColumns({
                       <div className="card-id-group">
                         <span className="item-id-badge">{item.id}</span>
                         <span className="tag-badge tag-missing">Missing Decision</span>
+                        {isWeakVerdict && (
+                          <span
+                            className="tag-badge tag-unclear"
+                            title={verdict.reason}
+                            data-testid={`verification-weak-${item.id}`}
+                          >
+                            Verification: weak support
+                          </span>
+                        )}
+                        {overlap && (
+                          <span
+                            className="tag-badge tag-pending"
+                            title={overlap.reason}
+                            data-testid={`verification-overlap-${item.id}`}
+                          >
+                            Possible duplicate
+                          </span>
+                        )}
                       </div>
                       <span className="tag-badge tag-pending">Not in Original Request</span>
                     </div>
 
                     <h4 className="card-requirement">{item.decision}</h4>
+                    {isWeakVerdict && (
+                      <div
+                        className="verification-note-box"
+                        data-testid={`verification-reason-${item.id}`}
+                      >
+                        <strong>Verification: weak support</strong> — {verdict.reason}
+                      </div>
+                    )}
+                    {overlap && (
+                      <div className="verification-note-box">
+                        <strong>Possible duplicate ({overlap.item_ids.join(', ')})</strong> —{' '}
+                        {overlap.reason}
+                      </div>
+                    )}
                     <p className="card-explanation">
                       <strong>Why it matters:</strong> {item.why_it_matters}
                     </p>

@@ -1,19 +1,16 @@
-"""SQLite persistence service for per-user BriefReady Analysis History (briefready.db).
+"""Dual SQLite / PostgreSQL persistence service for per-user BriefReady Analysis History.
 
-Includes non-breaking migration adding user_id (FK to users) to existing analyses
-tables. Legacy rows with user_id IS NULL are never shown to any authenticated user.
-All SQL queries use parameterized placeholders exclusively.
+Uses app.services.database (PostgreSQL when DATABASE_URL is set, SQLite otherwise).
+Legacy rows with user_id IS NULL are never shown to any authenticated user.
+All SQL queries use parameterised placeholders exclusively and filter by user_id.
 """
 
 from __future__ import annotations
 
 import json
-import os
 import re
-import sqlite3
 import uuid
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any, Optional
 
 from app.schemas.export import (
@@ -32,13 +29,9 @@ from app.schemas.history import (
     HistorySummary,
     HistoryUpdateRequest,
 )
-
-_DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent.parent / "briefready.db"
-
-
-def get_db_path() -> Path:
-    custom = os.getenv("BRIEFREADY_DB_PATH", "").strip()
-    return Path(custom) if custom else _DEFAULT_DB_PATH
+from app.schemas.scope_change import VersionSource
+from app.services.database import connect, get_db_path, init_db
+from app.services.scope_change_store import create_version_snapshot
 
 
 def _utc_now_iso() -> str:
@@ -52,56 +45,9 @@ def _derive_title(original_text: str, explicit_title: Optional[str] = None) -> s
     return collapsed[:60] if collapsed else "Untitled Request"
 
 
-def _connect() -> sqlite3.Connection:
-    db_path = get_db_path()
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(db_path), timeout=10.0)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    return conn
-
-
 def init_history_db() -> None:
-    """Create analyses table if missing and run non-breaking user_id migration."""
-    with _connect() as conn:
-        # Ensure users table exists for FK reference even if init_history_db runs first
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS users (
-                id TEXT PRIMARY KEY,
-                email TEXT NOT NULL UNIQUE,
-                created_at TEXT NOT NULL
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS analyses (
-                id TEXT PRIMARY KEY,
-                user_id TEXT REFERENCES users(id),
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                title TEXT NOT NULL,
-                original_text TEXT NOT NULL,
-                result_json TEXT,
-                approvals_json TEXT NOT NULL,
-                status TEXT NOT NULL CHECK(status IN ('in_review', 'approved'))
-            )
-            """
-        )
-
-        # Non-breaking migration for existing databases created before user_id existed
-        cols = {
-            row["name"]
-            for row in conn.execute("PRAGMA table_info(analyses)").fetchall()
-        }
-        if "user_id" not in cols:
-            conn.execute("ALTER TABLE analyses ADD COLUMN user_id TEXT REFERENCES users(id)")
-
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_analyses_user_created ON analyses (user_id, created_at)"
-        )
-        conn.commit()
+    """Create tables if missing and apply pending versioned migrations."""
+    init_db()
 
 
 def _parse_json_dict(raw: Optional[str]) -> Optional[dict[str, Any]]:
@@ -229,7 +175,7 @@ def create_analysis(payload: HistoryCreateRequest, *, user_id: str) -> HistoryCr
     result_str = json.dumps(payload.result_json) if payload.result_json is not None else None
     approvals_str = json.dumps(payload.approvals_json or {})
 
-    with _connect() as conn:
+    with connect() as conn:
         conn.execute(
             """
             INSERT INTO analyses (id, user_id, created_at, updated_at, title, original_text, result_json, approvals_json, status)
@@ -249,6 +195,18 @@ def create_analysis(payload: HistoryCreateRequest, *, user_id: str) -> HistoryCr
         )
         conn.commit()
 
+    if payload.result_json is not None:
+        create_version_snapshot(
+            analysis_id=record_id,
+            user_id=user_id,
+            result_json=payload.result_json,
+            approvals_json=payload.approvals_json or {},
+            title=title,
+            status=payload.status,
+            source="initial",
+            label="Initial analysis",
+        )
+
     return HistoryCreateResponse(
         id=record_id,
         title=title,
@@ -261,17 +219,27 @@ def create_analysis(payload: HistoryCreateRequest, *, user_id: str) -> HistoryCr
 def list_analyses(*, user_id: str, q: Optional[str] = None) -> list[HistorySummary]:
     """List only the authenticated user's analyses (rows with user_id IS NULL are excluded)."""
     init_history_db()
-    with _connect() as conn:
+    with connect() as conn:
         rows = conn.execute(
             """
             SELECT id, created_at, updated_at, title, original_text, result_json, approvals_json, status
             FROM analyses
             WHERE user_id = ?
-            ORDER BY created_at DESC, rowid DESC
+            ORDER BY created_at DESC, id DESC
+            """,
+            (user_id,),
+        ).fetchall()
+        pending_rows = conn.execute(
+            """
+            SELECT analysis_id, COUNT(*) AS cnt
+            FROM scope_comparisons
+            WHERE user_id = ? AND status = 'pending'
+            GROUP BY analysis_id
             """,
             (user_id,),
         ).fetchall()
 
+    pending_by_analysis = {str(r["analysis_id"]): int(r["cnt"]) for r in pending_rows}
     summaries: list[HistorySummary] = []
     search_term = q.strip() if q else ""
 
@@ -308,6 +276,7 @@ def list_analyses(*, user_id: str, q: Optional[str] = None) -> list[HistorySumma
                 approved_count=approved_c,
                 has_results=has_results,
                 matched_snippet=matched_snippet,
+                pending_scope_changes=pending_by_analysis.get(str(row["id"]), 0),
             )
         )
 
@@ -316,7 +285,7 @@ def list_analyses(*, user_id: str, q: Optional[str] = None) -> list[HistorySumma
 
 def get_analysis(record_id: str, *, user_id: str) -> Optional[HistoryRecord]:
     init_history_db()
-    with _connect() as conn:
+    with connect() as conn:
         row = conn.execute(
             """
             SELECT id, created_at, updated_at, title, original_text, result_json, approvals_json, status
@@ -341,11 +310,24 @@ def get_analysis(record_id: str, *, user_id: str) -> Optional[HistoryRecord]:
     )
 
 
+def _approvals_items_changed(
+    prev_approvals: dict[str, Any],
+    next_approvals: dict[str, Any],
+) -> bool:
+    tracked_keys = ("confirmed_items", "unclear_items", "missing_items", "questions")
+    for key in tracked_keys:
+        if prev_approvals.get(key) != next_approvals.get(key):
+            return True
+    return False
+
+
 def update_analysis(
     record_id: str,
     payload: HistoryUpdateRequest,
     *,
     user_id: str,
+    version_source: Optional[VersionSource] = None,
+    version_label: Optional[str] = None,
 ) -> Optional[HistoryRecord]:
     init_history_db()
     existing = get_analysis(record_id, user_id=user_id)
@@ -353,11 +335,13 @@ def update_analysis(
         return None
 
     now = _utc_now_iso()
-    approvals_str = json.dumps(payload.approvals_json or {})
+    next_approvals_dict = payload.approvals_json or {}
+    approvals_str = json.dumps(next_approvals_dict)
+    next_result_dict = (
+        payload.result_json if payload.result_json is not None else existing.result_json
+    )
     next_result = (
-        json.dumps(payload.result_json)
-        if payload.result_json is not None
-        else (json.dumps(existing.result_json) if existing.result_json is not None else None)
+        json.dumps(next_result_dict) if next_result_dict is not None else None
     )
     next_title = (
         payload.title.strip()[:120]
@@ -365,7 +349,7 @@ def update_analysis(
         else existing.title
     )
 
-    with _connect() as conn:
+    with connect() as conn:
         conn.execute(
             """
             UPDATE analyses
@@ -375,6 +359,58 @@ def update_analysis(
             (approvals_str, payload.status, now, next_result, next_title, record_id, user_id),
         )
         conn.commit()
+
+    # Append an immutable version snapshot when initial results arrive, a reply is approved,
+    # or approvals/items change.
+    if existing.result_json is None and next_result_dict is not None:
+        create_version_snapshot(
+            analysis_id=record_id,
+            user_id=user_id,
+            result_json=next_result_dict,
+            approvals_json=next_approvals_dict,
+            title=next_title,
+            status=payload.status,
+            source=version_source or "initial",
+            label=version_label or "Initial analysis",
+        )
+    elif version_source is not None:
+        create_version_snapshot(
+            analysis_id=record_id,
+            user_id=user_id,
+            result_json=next_result_dict,
+            approvals_json=next_approvals_dict,
+            title=next_title,
+            status=payload.status,
+            source=version_source,
+            label=version_label or "Approvals updated",
+        )
+    elif next_result_dict is not None and _approvals_items_changed(
+        existing.approvals_json or {}, next_approvals_dict
+    ):
+        prev_approved = sum(
+            1
+            for c in (existing.approvals_json or {}).get("confirmed_items", [])
+            if isinstance(c, dict) and c.get("approved") is True
+        )
+        next_approved = sum(
+            1
+            for c in next_approvals_dict.get("confirmed_items", [])
+            if isinstance(c, dict) and c.get("approved") is True
+        )
+        if next_approved != prev_approved:
+            auto_label = f"Approvals updated ({next_approved} approved)"
+        else:
+            auto_label = "Scope items updated"
+        create_version_snapshot(
+            analysis_id=record_id,
+            user_id=user_id,
+            result_json=next_result_dict,
+            approvals_json=next_approvals_dict,
+            title=next_title,
+            status=payload.status,
+            source="approval",
+            label=auto_label,
+        )
 
     return get_analysis(record_id, user_id=user_id)
 
@@ -390,7 +426,7 @@ def duplicate_analysis(record_id: str, *, user_id: str) -> Optional[HistoryDupli
     now = _utc_now_iso()
     new_title = f"Copy of {existing.title}"[:120]
 
-    with _connect() as conn:
+    with connect() as conn:
         conn.execute(
             """
             INSERT INTO analyses (id, user_id, created_at, updated_at, title, original_text, result_json, approvals_json, status)
@@ -422,7 +458,26 @@ def duplicate_analysis(record_id: str, *, user_id: str) -> Optional[HistoryDupli
 
 def delete_analysis(record_id: str, *, user_id: str) -> bool:
     init_history_db()
-    with _connect() as conn:
+    with connect() as conn:
+        existing = conn.execute(
+            "SELECT id FROM analyses WHERE id = ? AND user_id = ?",
+            (record_id, user_id),
+        ).fetchone()
+        if existing is None:
+            return False
+        conn.execute("DELETE FROM clarification_answers WHERE analysis_id = ?", (record_id,))
+        conn.execute(
+            "DELETE FROM clarification_links WHERE analysis_id = ? AND user_id = ?",
+            (record_id, user_id),
+        )
+        conn.execute(
+            "DELETE FROM scope_comparisons WHERE analysis_id = ? AND user_id = ?",
+            (record_id, user_id),
+        )
+        conn.execute(
+            "DELETE FROM analysis_versions WHERE analysis_id = ? AND user_id = ?",
+            (record_id, user_id),
+        )
         cur = conn.execute(
             "DELETE FROM analyses WHERE id = ? AND user_id = ?",
             (record_id, user_id),
@@ -433,10 +488,185 @@ def delete_analysis(record_id: str, *, user_id: str) -> bool:
 
 def clear_all_analyses(*, user_id: str) -> int:
     init_history_db()
-    with _connect() as conn:
+    with connect() as conn:
+        conn.execute(
+            """
+            DELETE FROM clarification_answers
+            WHERE analysis_id IN (SELECT id FROM analyses WHERE user_id = ?)
+            """,
+            (user_id,),
+        )
+        conn.execute("DELETE FROM clarification_links WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM scope_comparisons WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM analysis_versions WHERE user_id = ?", (user_id,))
         cur = conn.execute("DELETE FROM analyses WHERE user_id = ?", (user_id,))
         conn.commit()
         return cur.rowcount
+
+
+def _next_item_id(items: list[dict[str, Any]], prefix: str) -> str:
+    max_num = 0
+    pattern = re.compile(rf"^{re.escape(prefix)}(\d+)$")
+    for it in items:
+        m = pattern.match(str(it.get("id") or ""))
+        if m:
+            max_num = max(max_num, int(m.group(1)))
+    return f"{prefix}{max_num + 1}"
+
+
+def apply_verification_gap_action(
+    record_id: str,
+    gap_id: str,
+    action: str,
+    *,
+    user_id: str,
+) -> Optional[HistoryRecord]:
+    """Add or dismiss a verification gap on a saved analysis owned by user_id.
+
+    CRITICAL: 'add' ONLY adds an Unclear or Missing item plus a linked question.
+    It NEVER moves or adds an item to Confirmed.
+    """
+    init_history_db()
+    existing = get_analysis(record_id, user_id=user_id)
+    if existing is None:
+        return None
+
+    approvals = dict(existing.approvals_json or {})
+    result = existing.result_json or {}
+    verification = approvals.get("verification")
+    if not isinstance(verification, dict):
+        raw_ver = result.get("verification")
+        verification = json.loads(json.dumps(raw_ver)) if isinstance(raw_ver, dict) else {}
+    else:
+        verification = json.loads(json.dumps(verification))
+
+    missed_list = verification.get("missed")
+    if not isinstance(missed_list, list):
+        raise ValueError(f"Verification gap '{gap_id}' not found.")
+
+    target_gap = None
+    for gap in missed_list:
+        if isinstance(gap, dict) and str(gap.get("id")) == gap_id:
+            target_gap = gap
+            break
+    if target_gap is None:
+        raise ValueError(f"Verification gap '{gap_id}' not found.")
+    if target_gap.get("status") != "pending":
+        raise ValueError(f"Verification gap '{gap_id}' has already been {target_gap.get('status')}.")
+
+    confirmed_items = approvals.get("confirmed_items")
+    if not isinstance(confirmed_items, list):
+        confirmed_items = [
+            {**dict(c), "approved": bool(c.get("approved", False)), "source_type": c.get("source_type", "original")}
+            for c in (result.get("confirmed") or [])
+            if isinstance(c, dict)
+        ]
+    else:
+        confirmed_items = [dict(c) for c in confirmed_items if isinstance(c, dict)]
+
+    unclear_items = approvals.get("unclear_items")
+    if not isinstance(unclear_items, list):
+        unclear_items = [dict(u) for u in (result.get("unclear") or []) if isinstance(u, dict)]
+    else:
+        unclear_items = [dict(u) for u in unclear_items if isinstance(u, dict)]
+
+    missing_items = approvals.get("missing_items")
+    if not isinstance(missing_items, list):
+        missing_items = [dict(m) for m in (result.get("missing") or []) if isinstance(m, dict)]
+    else:
+        missing_items = [dict(m) for m in missing_items if isinstance(m, dict)]
+
+    questions = approvals.get("questions")
+    if not isinstance(questions, list):
+        questions = [dict(q) for q in (result.get("questions") or []) if isinstance(q, dict)]
+    else:
+        questions = [dict(q) for q in questions if isinstance(q, dict)]
+
+    if action == "add":
+        tag = str(target_gap.get("tag_or_missing") or "Missing Decision")
+        title = str(target_gap.get("title") or "Clarification needed").strip()
+        reason = str(target_gap.get("reason") or "Flagged by second-pass verification.").strip()
+        evidence = target_gap.get("evidence")
+        start = target_gap.get("start")
+        end = target_gap.get("end")
+
+        if tag == "Missing Decision" or not evidence:
+            new_mid = _next_item_id(missing_items, "M")
+            missing_items.append(
+                {
+                    "id": new_mid,
+                    "decision": title,
+                    "why_it_matters": reason,
+                }
+            )
+            new_qid = _next_item_id(questions, "Q")
+            questions.append(
+                {
+                    "id": new_qid,
+                    "question": f"What should we plan for {title.rstrip('?.')}?",
+                    "related_item_id": new_mid,
+                    "related_item_ids": [new_mid],
+                    "priority": len(questions) + 1,
+                    "reason": reason,
+                    "category": "Missing Decision",
+                }
+            )
+        else:
+            new_uid = _next_item_id(unclear_items, "U")
+            unclear_items.append(
+                {
+                    "id": new_uid,
+                    "requirement": title,
+                    "evidence_phrase": str(evidence),
+                    "ambiguity_tag": tag,
+                    "explanation": reason,
+                    "start": start,
+                    "end": end,
+                }
+            )
+            new_qid = _next_item_id(questions, "Q")
+            q_obj = {
+                "id": new_qid,
+                "question": f"What specific details apply to \"{evidence}\" ({title.rstrip('?.')})?",
+                "related_item_id": new_uid,
+                "related_item_ids": [new_uid],
+                "priority": 1 if tag == "Contradiction" else len(questions) + 1,
+                "reason": reason,
+                "category": tag,
+            }
+            if tag == "Contradiction":
+                questions.insert(0, q_obj)
+            else:
+                questions.append(q_obj)
+
+        for idx, q in enumerate(questions, start=1):
+            q["priority"] = idx
+
+        target_gap["status"] = "added"
+        version_label = f"Verification gap added ({title[:60]})"
+    elif action == "dismiss":
+        target_gap["status"] = "dismissed"
+        version_label = f"Verification gap dismissed ({gap_id})"
+    else:
+        raise ValueError("Action must be 'add' or 'dismiss'.")
+
+    approvals["confirmed_items"] = confirmed_items
+    approvals["unclear_items"] = unclear_items
+    approvals["missing_items"] = missing_items
+    approvals["questions"] = questions
+    approvals["verification"] = verification
+
+    has_approved = any(c.get("approved") is True for c in confirmed_items)
+    next_status = "approved" if (has_approved and not unclear_items and not missing_items) else (
+        "approved" if has_approved else "in_review"
+    )
+    return update_analysis(
+        record_id,
+        HistoryUpdateRequest(approvals_json=approvals, status=next_status),
+        user_id=user_id,
+        version_source="approval" if action == "add" else None,
+        version_label=version_label if action == "add" else None,
+    )
 
 
 def build_export_payload_from_record(record: HistoryRecord) -> ExportPdfRequest:

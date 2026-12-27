@@ -54,7 +54,7 @@ HIDDEN_SCOPE_PATTERNS: list[tuple[re.Pattern[str], str, str, str]] = [
     (
         re.compile(
             r"\b(?:book\s+(?:[A-Za-z]+\s+){0,2}online(?:\s+and\s+pay)?|"
-            r"booking\s+system|online\s+booking|appointment\s+scheduling|reservations?)\b",
+            r"booking\s+system|online\s+(?:[A-Za-z]+\s+){0,2}booking|appointment\s+scheduling|reservations?)\b",
             re.IGNORECASE,
         ),
         "Booking capability",
@@ -77,7 +77,11 @@ HIDDEN_SCOPE_PATTERNS: list[tuple[re.Pattern[str], str, str, str]] = [
         "What should admins be able to change (timetable only, or also prices and photos), and how many admins will there be?",
     ),
     (
-        re.compile(r"\b(?:search\s+(?:bar|feature|functionality|classes|products|filter)|site\s+search)\b", re.IGNORECASE),
+        re.compile(
+            r"\b(?:(?:product\s+)?search\s+(?:and\s+filter(?:ing)?|across\s+[A-Za-z0-9-]+|"
+            r"bar|feature|functionality|classes|products|filter)|site\s+search)\b",
+            re.IGNORECASE,
+        ),
         "Search capability",
         "Search scope varies from simple client-side filtering to indexed multi-field search.",
         "What content or items should visitors be able to search and filter by?",
@@ -107,7 +111,7 @@ HIDDEN_SCOPE_PATTERNS: list[tuple[re.Pattern[str], str, str, str]] = [
         "Do you need a responsive web app or native iOS/Android store applications?",
     ),
     (
-        re.compile(r"\b(?:analytics|reporting\s+dashboard|reports?)\b", re.IGNORECASE),
+        re.compile(r"\b(?:reporting\s+dashboard|custom\s+reports?|analytics\s+tracking)\b", re.IGNORECASE),
         "Analytics and reporting",
         "Reporting can mean a simple analytics tag or custom charts, exports, and scheduled summaries.",
         "Do you need standard web analytics tracking or custom in-app reporting dashboards?",
@@ -123,7 +127,7 @@ HIDDEN_SCOPE_PATTERNS: list[tuple[re.Pattern[str], str, str, str]] = [
 # Adjacent aesthetic subjective adjectives grouped as ONE clean phrase (e.g. "modern, clean and professional")
 _VISUAL_ADJ_WORD = (
     r"(?:modern|clean|professional|beautiful|stunning|attractive|gorgeous|"
-    r"polished|elegant|sleek|minimalist|energetic|premium|vibrant)"
+    r"polished|elegant|sleek|minimalist|energetic|premium|vibrant|intuitive)"
 )
 _GROUPED_VISUAL_ADJ_RE = re.compile(
     rf"\b{_VISUAL_ADJ_WORD}(?:(?:\s*,\s*|\s+and\s+){_VISUAL_ADJ_WORD})+\b",
@@ -260,8 +264,9 @@ _SENTENCE_SPLIT_RE = re.compile(r"[^.!?\n;/]+")
 _SUBCLAUSE_SPLIT_RE = re.compile(r"(?:,\s+(?:and|but|so|while|whereas)\s+|\s+so\s+)", re.IGNORECASE)
 
 _CLIENT_ASSET_MILESTONE_RE = re.compile(
-    r"\b(?:send|provide|share|supply|email|forward)\s+(?:the\s+|our\s+|my\s+|all\s+)?"
-    r"(?:content|copy|text|photos?|images?|assets?|logo|brand(?:ing)?|materials?)\b",
+    r"\b(?:send|provide|share|supply|email|forward|confirm)\s+(?:the\s+|our\s+|my\s+|all\s+)?"
+    r"(?:content|copy|text|photos?|images?|assets?|logo|brand(?:ing)?|materials?|"
+    r"api\s+(?:credentials|keys?)|credentials|access|menu|list|pdf|links?|domain)\b",
     re.IGNORECASE,
 )
 _DESIGN_MILESTONE_RE = re.compile(
@@ -695,7 +700,7 @@ _PROMISE_SUBJECT_RE = (
     r"(?P<subj>"
     r"I'll|[Ww]e'll|[Tt]hey'll|[Hh]e'll|[Ss]he'll|"
     r"(?:I|[Ww]e|[Hh]e|[Ss]he|[Tt]hey)\s+will|"
-    r"(?:[Mm]y|[Oo]ur|[Tt]he)\s+(?P<role>[a-z]{2,24})\s+will|"
+    r"(?:[Mm]y|[Oo]ur|[Tt]he)\s+(?P<role>[A-Za-z]{2,20}(?:\s+[A-Za-z]{2,20})?)\s+will|"
     r"(?P<name>[A-Z][a-z]{1,24})\s+will"
     r")"
 )
@@ -798,7 +803,8 @@ def detect_pending_dependency_promises(text: str) -> list[tuple[int, int, str, s
             role = (match.groupdict().get("role") or "").strip().lower()
             name = (match.groupdict().get("name") or "").strip().lower()
             rel_subj = (match.groupdict().get("rel_subj") or "").strip().lower()
-            if role in _PROMISE_NON_HUMAN_SUBJECTS or name in _PROMISE_NON_HUMAN_SUBJECTS:
+            role_last = role.split()[-1] if role else ""
+            if role in _PROMISE_NON_HUMAN_SUBJECTS or role_last in _PROMISE_NON_HUMAN_SUBJECTS or name in _PROMISE_NON_HUMAN_SUBJECTS:
                 continue
             if rel_subj:
                 rel_last = rel_subj.split()[-1]

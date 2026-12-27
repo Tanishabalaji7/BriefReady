@@ -1,5 +1,5 @@
 import React from 'react';
-import { LogIn, Moon, PanelLeft, RotateCcw, Sun } from 'lucide-react';
+import { BarChart3, LogIn, Moon, PanelLeft, RotateCcw, Sun } from 'lucide-react';
 
 export function TopNav({
   theme,
@@ -71,6 +71,16 @@ export function TopNav({
               New Analysis
             </button>
           )}
+
+          <a
+            href="/quality"
+            className="nav-btn"
+            data-testid="nav-quality-link"
+            style={{ textDecoration: 'none' }}
+          >
+            <BarChart3 size={15} aria-hidden="true" />
+            Quality
+          </a>
 
           <button
             type="button"

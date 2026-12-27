@@ -402,6 +402,15 @@ export function HistorySidebar({
                               >
                                 M:{item.missing_count}
                               </span>
+                              {item.pending_scope_changes > 0 && (
+                                <span
+                                  className="tag-badge tag-contradiction"
+                                  data-testid={`history-scope-badge-${item.id}`}
+                                  title={`${item.pending_scope_changes} pending scope comparison(s)`}
+                                >
+                                  Scope changes
+                                </span>
+                              )}
                             </>
                           )}
                         </div>

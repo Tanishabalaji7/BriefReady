@@ -125,6 +125,98 @@ class ClarificationQuestion(BaseModel):
     category: str = Field(..., min_length=1)
 
 
+# --- Second-Pass Verification (Auditor) Schemas ---
+
+VerificationVerdictValue = Literal["supported", "weak", "unsupported"]
+VerificationStatus = Literal["completed", "unavailable"]
+VerificationGapStatus = Literal["pending", "added", "dismissed"]
+VerificationGapTag = Literal[
+    "Subjective Adjective",
+    "Missing Metric",
+    "Hidden Scope Multiplier",
+    "Contradiction",
+    "Pending Dependency",
+    "Missing Decision",
+]
+
+
+class RawVerificationVerdict(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    item_id: str = Field(..., min_length=1)
+    verdict: VerificationVerdictValue
+    reason: str = Field(..., min_length=1)
+
+
+class RawVerificationMissed(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    title: str = Field(..., min_length=1)
+    evidence: str = ""
+    tag_or_missing: str = Field(..., min_length=1)
+    reason: str = Field(..., min_length=1)
+
+
+class RawVerificationOverlap(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    item_ids: list[str] = Field(default_factory=list)
+    reason: str = Field(..., min_length=1)
+
+
+class RawVerificationOutput(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    verdicts: list[RawVerificationVerdict] = Field(default_factory=list)
+    missed: list[RawVerificationMissed] = Field(default_factory=list)
+    overlaps: list[RawVerificationOverlap] = Field(default_factory=list)
+
+
+class VerificationVerdict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    item_id: str = Field(..., min_length=1)
+    verdict: VerificationVerdictValue
+    reason: str = Field(..., min_length=1)
+
+
+class VerificationMissedItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(..., min_length=1)
+    title: str = Field(..., min_length=1)
+    evidence: Optional[str] = None
+    start: Optional[int] = Field(default=None, ge=0)
+    end: Optional[int] = Field(default=None, gt=0)
+    tag_or_missing: VerificationGapTag
+    reason: str = Field(..., min_length=1)
+    status: VerificationGapStatus = "pending"
+
+
+class VerificationOverlap(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    item_ids: list[str] = Field(..., min_length=2)
+    reason: str = Field(..., min_length=1)
+
+
+class VerificationResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: VerificationStatus = "unavailable"
+    reason: Optional[str] = None
+    verdicts: list[VerificationVerdict] = Field(default_factory=list)
+    missed: list[VerificationMissedItem] = Field(default_factory=list)
+    overlaps: list[VerificationOverlap] = Field(default_factory=list)
+    dropped_count: int = Field(default=0, ge=0)
+    supported_count: int = Field(default=0, ge=0)
+    weak_count: int = Field(default=0, ge=0)
+    unsupported_count: int = Field(default=0, ge=0)
+    gaps_count: int = Field(default=0, ge=0)
+    latency_ms: int = Field(default=0, ge=0)
+    model: Optional[str] = None
+
+
 class AnalyzeResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -136,4 +228,5 @@ class AnalyzeResponse(BaseModel):
     dropped_count: int = Field(default=0, ge=0)
     analysis_mode: AnalysisMode
     fallback_reason: Optional[str] = None
+    verification: Optional[VerificationResult] = None
 

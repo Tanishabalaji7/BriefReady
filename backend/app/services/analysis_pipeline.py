@@ -21,6 +21,7 @@ from app.services.fallback_analyzer import (
     detect_pending_dependency_promises,
 )
 from app.services.gemini_analyzer import GeminiAnalysisError, analyze_with_gemini
+from app.services.verification_auditor import run_second_pass_verification
 from app.utils.budget_detector import has_explicit_budget
 from app.utils.span_matcher import match_evidence_span, normalize_with_index_map
 
@@ -33,6 +34,20 @@ MAX_QUESTIONS = 11
 _WEB_LAUNCH_TRIGGER_RE = re.compile(
     r"\b(?:website|web\s+app|web\s+application|site|landing\s+page|online\s+store|"
     r"e-?commerce|portfolio|portal|webpage|homepage|launch(?:ing|ed)?|go(?:ing)?\s+live)\b",
+    re.IGNORECASE,
+)
+_EXPLICIT_WEB_NOUN_RE = re.compile(
+    r"\b(?:website|web\s+app|web\s+application|site|landing\s+page|online\s+store|"
+    r"e-?commerce|portfolio|portal|webpage|homepage)\b",
+    re.IGNORECASE,
+)
+_NON_NEW_SITE_OR_API_ONLY_RE = re.compile(
+    r"\b(?:already\s+have\s+a\s+(?:website|site)|do\s+not\s+need\s+a\s+new\s+(?:website|site)|"
+    r"don't\s+need\s+a\s+new\s+(?:website|site)|microservice|rest\s+endpoints?|python\s+script)\b",
+    re.IGNORECASE,
+)
+_REBUILD_OVERRIDE_RE = re.compile(
+    r"\b(?:rebuild|redesign|replace|revamp|new\s+website)\b",
     re.IGNORECASE,
 )
 _HOSTING_STATED_RE = re.compile(
@@ -423,8 +438,23 @@ def _normalize_missing_items(
 
     # Ensure Required website pages, Website hosting & Domain name and DNS appear as Missing Decisions
     # (one each) whenever the request mentions launching, going live, or a website and does not state them,
-    # unless the 5-item cap is already full of higher-impact items.
-    if ensure_web_launch_missing and _WEB_LAUNCH_TRIGGER_RE.search(original_text):
+    # excluding existing-site speed/maintenance requests and backend-only API/microservice/script requests.
+    should_inject_web_missing = (
+        ensure_web_launch_missing
+        and bool(_WEB_LAUNCH_TRIGGER_RE.search(original_text))
+        and not (
+            _NON_NEW_SITE_OR_API_ONLY_RE.search(original_text)
+            and not (
+                _REBUILD_OVERRIDE_RE.search(original_text)
+                and not re.search(r"\b(?:do\s+not|don't)\s+need\s+a\s+new\s+(?:website|site)\b", original_text, re.IGNORECASE)
+            )
+            and (
+                not _EXPLICIT_WEB_NOUN_RE.search(original_text)
+                or re.search(r"\balready\s+have\s+a\s+(?:website|site)\b", original_text, re.IGNORECASE)
+            )
+        )
+    )
+    if should_inject_web_missing:
         if "pages" not in group_to_index and not re.search(
             r"\b(?:\d+-?page|pages?\s*:|home\s*,\s*about|home\s+page|about\s+page|contact\s+page|sitemap|landing\s+page)\b",
             original_text,
@@ -987,6 +1017,23 @@ def verify_and_normalize_analysis(
         # Promise rule: a promised future input ("the address X will share", "we'll send the logo")
         # must NEVER appear as a Confirmed requirement (it belongs in Unclear -> Pending Dependency).
         if any(p_start <= start and end <= p_end for p_start, p_end in detected_promise_spans):
+            if raw_item.id:
+                dropped_raw_ids.add(raw_item.id)
+            continue
+
+        # Also trim any swallowed trailing promise clause (e.g. "The contact form should email us
+        # at the address Priya will share" -> "The contact form should email us") so promised
+        # details never leak into Confirmed evidence.
+        for p_start, p_end in detected_promise_spans:
+            if start < p_start < end:
+                trimmed = original_text[start:p_start].rstrip(" \t\r\n.,;:-")
+                trimmed = re.sub(r"\s+(?:at|to|with|for|on|by|using|via)$", "", trimmed, flags=re.IGNORECASE).rstrip(" \t\r\n.,;:-")
+                if len(trimmed) >= 6:
+                    end = start + len(trimmed)
+                else:
+                    start = end
+                    break
+        if start >= end:
             if raw_item.id:
                 dropped_raw_ids.add(raw_item.id)
             continue
@@ -1886,8 +1933,18 @@ def verify_and_normalize_analysis(
     )
 
 
-def run_analysis_pipeline(text: str, settings: Settings) -> AnalyzeResponse:
-    """Analyze raw client text using Gemini when available, falling back deterministically."""
+def run_analysis_pipeline(
+    text: str,
+    settings: Settings,
+    *,
+    include_verification: bool = True,
+) -> AnalyzeResponse:
+    """Analyze raw client text using Gemini when available, falling back deterministically.
+
+    When include_verification is True (the default for all production/API routes), runs the
+    second-pass verification auditor immediately after first-pass normalization without ever
+    silently altering first-pass items or moving items into Confirmed.
+    """
     analysis_mode = "gemini"
     fallback_reason: Optional[str] = None
 
@@ -1932,7 +1989,7 @@ def run_analysis_pipeline(text: str, settings: Settings) -> AnalyzeResponse:
             analysis_mode = "fallback"
             fallback_reason = f"{exc} Deterministic rule-based analysis was used instead."
 
-    return verify_and_normalize_analysis(
+    first_pass = verify_and_normalize_analysis(
         text,
         raw_output,
         analysis_mode=analysis_mode,
@@ -1940,3 +1997,9 @@ def run_analysis_pipeline(text: str, settings: Settings) -> AnalyzeResponse:
         enforce_pending_dependencies=True,
         ensure_web_launch_missing=True,
     )
+
+    if not include_verification:
+        return first_pass
+
+    verification = run_second_pass_verification(text, first_pass, settings)
+    return first_pass.model_copy(update={"verification": verification})

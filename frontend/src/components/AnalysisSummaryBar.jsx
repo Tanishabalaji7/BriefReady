@@ -1,5 +1,13 @@
 import React from 'react';
-import { AlertTriangle, CheckCircle2, HelpCircle, ShieldAlert } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  HelpCircle,
+  History,
+  Inbox,
+  ShieldAlert,
+  ShieldCheck,
+} from 'lucide-react';
 
 export function AnalysisSummaryBar({
   analysisMode,
@@ -12,6 +20,13 @@ export function AnalysisSummaryBar({
   missingCount,
   droppedCount,
   questionsCount,
+  verification = null,
+  pendingRepliesCount = 0,
+  showPendingReplies = false,
+  showVersionHistory = false,
+  versionsCount = 0,
+  pendingScopeChangesCount = 0,
+  onOpenVersionHistory,
 }) {
   const distinctConflicts =
     typeof conflictCount === 'number' && conflictCount > 0
@@ -58,9 +73,60 @@ export function AnalysisSummaryBar({
           <span className="metric-chip" data-testid="summary-dropped">
             Unsupported Evidence Dropped: {droppedCount}
           </span>
+
+          {verification?.status === 'completed' && (
+            <span
+              className={`metric-chip ${
+                (verification.weak_count || 0) + (verification.unsupported_count || 0) > 0
+                  ? 'unclear'
+                  : 'confirmed'
+              }`}
+              data-testid="summary-verification"
+            >
+              <ShieldCheck size={14} aria-hidden="true" />
+              Verified: {verification.supported_count || 0} supported,{' '}
+              {(verification.weak_count || 0) + (verification.unsupported_count || 0)} weak,{' '}
+              {verification.gaps_count || 0} gaps found
+            </span>
+          )}
+
+          {verification?.status === 'unavailable' && (
+            <span className="metric-chip" data-testid="summary-verification-unavailable">
+              <AlertTriangle size={14} aria-hidden="true" />
+              Verification unavailable
+            </span>
+          )}
+
+          {(showPendingReplies || pendingRepliesCount > 0) && (
+            <a
+              href="#pending-approval"
+              className={`metric-chip ${pendingRepliesCount > 0 ? 'unclear' : ''}`}
+              data-testid="summary-pending-replies"
+              style={{ textDecoration: 'none' }}
+            >
+              <Inbox size={14} aria-hidden="true" />
+              Pending replies: {pendingRepliesCount}
+            </a>
+          )}
         </div>
 
         <div className="summary-jump-links">
+          {showVersionHistory && (
+            <>
+              <a href="#scope-changes" className="jump-link" data-testid="jump-scope-changes">
+                New message{pendingScopeChangesCount > 0 ? ` (${pendingScopeChangesCount})` : ''}
+              </a>
+              <button
+                type="button"
+                className="jump-link jump-link-btn"
+                onClick={onOpenVersionHistory}
+                data-testid="open-version-history-btn"
+              >
+                <History size={13} aria-hidden="true" />
+                Version history ({versionsCount})
+              </button>
+            </>
+          )}
           <a href="#clarification-questions" className="jump-link">
             Questions ({questionsCount})
           </a>

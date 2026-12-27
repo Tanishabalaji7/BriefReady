@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from pydantic import BaseModel, ConfigDict
 
+from app.config import get_settings
 from app.routes.auth import require_current_user
 from app.schemas.auth import UserResponse
 from app.schemas.history import (
@@ -18,7 +20,9 @@ from app.schemas.history import (
     HistorySummary,
     HistoryUpdateRequest,
 )
+from app.services.analysis_pipeline import run_analysis_pipeline
 from app.services.history_store import (
+    apply_verification_gap_action,
     build_export_payload_from_record,
     clear_all_analyses,
     create_analysis,
@@ -107,6 +111,97 @@ def duplicate_history_record(
             detail="Saved analysis not found.",
         )
     return duplicated
+
+
+class VerificationGapActionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["add", "dismiss"]
+
+
+@router.post(
+    "/{record_id}/reanalyze",
+    response_model=HistoryRecord,
+    status_code=status.HTTP_200_OK,
+)
+def reanalyze_history_record(
+    record_id: str,
+    current_user: UserResponse = Depends(require_current_user),
+) -> HistoryRecord:
+    """Re-run full two-stage analysis (first pass + second-pass verification) on a saved or duplicated record."""
+    record = get_analysis(record_id, user_id=current_user.id)
+    if record is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Saved analysis not found.",
+        )
+
+    settings = get_settings()
+    analyzed = run_analysis_pipeline(record.original_text, settings, include_verification=True)
+    result_dict = analyzed.model_dump()
+    approvals_dict = {
+        "confirmed_items": [
+            {**item, "approved": False, "source_type": "original"}
+            for item in result_dict["confirmed"]
+        ],
+        "unclear_items": result_dict["unclear"],
+        "missing_items": result_dict["missing"],
+        "questions": result_dict["questions"],
+        "verification": result_dict.get("verification"),
+        "project_title": record.title or "Client Project Brief",
+        "summary_notes": "",
+        "deliverables": [],
+    }
+    updated = update_analysis(
+        record_id,
+        HistoryUpdateRequest(
+            result_json=result_dict,
+            approvals_json=approvals_dict,
+            status="in_review",
+        ),
+        user_id=current_user.id,
+        version_source="initial",
+        version_label="Re-analyzed (two-stage verification)",
+    )
+    if updated is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Saved analysis not found.",
+        )
+    return updated
+
+
+@router.post(
+    "/{record_id}/verification/gaps/{gap_id}",
+    response_model=HistoryRecord,
+    status_code=status.HTTP_200_OK,
+)
+def handle_verification_gap_action(
+    record_id: str,
+    gap_id: str,
+    payload: VerificationGapActionRequest,
+    current_user: UserResponse = Depends(require_current_user),
+) -> HistoryRecord:
+    """Add (as Unclear/Missing + question, never Confirmed) or dismiss a second-pass verification gap."""
+    try:
+        updated = apply_verification_gap_action(
+            record_id,
+            gap_id,
+            payload.action,
+            user_id=current_user.id,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+    if updated is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Saved analysis not found.",
+        )
+    return updated
 
 
 @router.get("/{record_id}/pdf", status_code=status.HTTP_200_OK)

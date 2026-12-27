@@ -18,8 +18,8 @@ function normalizeForCheck(str) {
 export function verifyItemEvidence(originalText, item) {
   if (!item) return item;
 
-  // Missing-promoted clarifications intentionally have no original-request evidence
-  if (item.source_type === 'clarification_missing') {
+  // Missing-promoted clarifications and follow-up scope-change items intentionally have no original-request span
+  if (item.source_type === 'clarification_missing' || item.from_scope_change) {
     return { ...item, evidence_check_failed: false };
   }
 
