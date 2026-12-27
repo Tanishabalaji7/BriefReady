@@ -50,6 +50,7 @@ export function ScopeChangePanel({
   const [activeComparisonId, setActiveComparisonId] = useState(null);
   const [selectedDecisions, setSelectedDecisions] = useState({});
   const [selectedResultId, setSelectedResultId] = useState(null);
+  const [showApplyConfirm, setShowApplyConfirm] = useState(false);
 
   // Automatically select newest comparison when comparisons list updates
   useEffect(() => {
@@ -57,6 +58,7 @@ export function ScopeChangePanel({
       setActiveComparisonId(null);
       setSelectedDecisions({});
       setSelectedResultId(null);
+      setShowApplyConfirm(false);
       return;
     }
     setActiveComparisonId((prev) => {
@@ -74,6 +76,7 @@ export function ScopeChangePanel({
   useEffect(() => {
     setSelectedDecisions({});
     setSelectedResultId(null);
+    setShowApplyConfirm(false);
   }, [activeComparison?.id]);
 
   const highlightSegments = useMemo(() => {
@@ -125,6 +128,7 @@ export function ScopeChangePanel({
   };
 
   const handlePickDecision = (resultId, decision) => {
+    setShowApplyConfirm(false);
     setSelectedDecisions((prev) => {
       if (prev[resultId] === decision) {
         const next = { ...prev };
@@ -145,8 +149,35 @@ export function ScopeChangePanel({
     const ok = await onApplyDecisions(activeComparison.id, payload);
     if (ok) {
       setSelectedDecisions({});
+      setShowApplyConfirm(false);
     }
   };
+
+  const pendingChangeSummaryLines = useMemo(() => {
+    if (!activeComparison?.result) return [];
+    const res = activeComparison.result;
+    const byId = {};
+    for (const it of res.new || []) byId[it.id] = { kind: 'new', item: it };
+    for (const it of res.changed || []) byId[it.id] = { kind: 'changed', item: it };
+    for (const it of res.conflicts || []) byId[it.id] = { kind: 'conflict', item: it };
+
+    return Object.entries(selectedDecisions).map(([rid, dec]) => {
+      const entry = byId[rid];
+      if (!entry) return `${rid}: ${dec}`;
+      if (dec === 'dismiss') return `${rid}: Dismiss (no changes made)`;
+      if (dec === 'accept_new') {
+        const target = entry.item.suggested_tag === 'Missing Decision' ? 'Missing' : 'Unclear';
+        return `${rid}: Add "${entry.item.title}" to ${target} (${entry.item.suggested_tag}) + linked question`;
+      }
+      if (dec === 'accept_change') {
+        return `${rid}: Update ${entry.item.item_id} to "${entry.item.proposed_wording}" and set to Needs re-approval`;
+      }
+      if (dec === 'mark_conflict') {
+        return `${rid}: Flag ${entry.item.item_id} in conflict, add Contradiction item, and rank its question P1`;
+      }
+      return `${rid}: ${dec}`;
+    });
+  }, [activeComparison, selectedDecisions]);
 
   const pendingComparisonsCount = comparisons.filter((c) => c.status === 'pending').length;
   const activeResult = activeComparison?.result || null;
@@ -384,11 +415,23 @@ export function ScopeChangePanel({
                                     {item.suggested_tag}
                                   </span>
                                 </div>
-                                {applied && (
-                                  <span className="tag-badge tag-missing">
+                                {applied ? (
+                                  <span
+                                    className="tag-badge tag-missing"
+                                    data-testid={`scope-decided-${item.id}`}
+                                  >
+                                    Decided:{' '}
                                     {applied === 'accept_new' ? 'Added as open item' : 'Dismissed'}
                                   </span>
-                                )}
+                                ) : picked ? (
+                                  <span
+                                    className="tag-badge tag-pending"
+                                    data-testid={`scope-decided-${item.id}`}
+                                  >
+                                    Decided:{' '}
+                                    {picked === 'accept_new' ? 'Accept as open item' : 'Dismiss'}
+                                  </span>
+                                ) : null}
                               </div>
                               <h5 className="scope-result-title">{item.title}</h5>
                               <div className="evidence-quote">
@@ -459,13 +502,25 @@ export function ScopeChangePanel({
                                     Affects {item.item_id}
                                   </span>
                                 </div>
-                                {applied && (
-                                  <span className="tag-badge tag-missing">
+                                {applied ? (
+                                  <span
+                                    className="tag-badge tag-missing"
+                                    data-testid={`scope-decided-${item.id}`}
+                                  >
+                                    Decided:{' '}
                                     {applied === 'accept_change'
                                       ? 'Updated (needs re-approval)'
                                       : 'Dismissed'}
                                   </span>
-                                )}
+                                ) : picked ? (
+                                  <span
+                                    className="tag-badge tag-pending"
+                                    data-testid={`scope-decided-${item.id}`}
+                                  >
+                                    Decided:{' '}
+                                    {picked === 'accept_change' ? 'Accept change' : 'Dismiss'}
+                                  </span>
+                                ) : null}
                               </div>
                               <div className="scope-related-box">
                                 <strong>Current item ({item.item_id}):</strong>{' '}
@@ -542,13 +597,25 @@ export function ScopeChangePanel({
                                     Conflicts with {item.item_id}
                                   </span>
                                 </div>
-                                {applied && (
-                                  <span className="tag-badge tag-missing">
+                                {applied ? (
+                                  <span
+                                    className="tag-badge tag-missing"
+                                    data-testid={`scope-decided-${item.id}`}
+                                  >
+                                    Decided:{' '}
                                     {applied === 'mark_conflict'
                                       ? 'Flagged conflict (P1)'
                                       : 'Dismissed'}
                                   </span>
-                                )}
+                                ) : picked ? (
+                                  <span
+                                    className="tag-badge tag-pending"
+                                    data-testid={`scope-decided-${item.id}`}
+                                  >
+                                    Decided:{' '}
+                                    {picked === 'mark_conflict' ? 'Flag conflict' : 'Dismiss'}
+                                  </span>
+                                ) : null}
                               </div>
                               <div className="scope-related-box">
                                 <strong>Approved item ({item.item_id}):</strong>{' '}
@@ -608,30 +675,70 @@ export function ScopeChangePanel({
                 )}
 
                 {activeComparison.status === 'pending' && (
-                  <div className="scope-apply-footer">
-                    <span className="approval-hint">
-                      Approved scope is never modified until you choose a decision and click Apply.
-                    </span>
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      disabled={selectedCount === 0 || isApplying}
-                      onClick={handleApplySelected}
-                      data-testid="scope-apply-decisions-btn"
-                    >
-                      {isApplying ? (
-                        <>
-                          <Loader2 size={14} className="spin" aria-hidden="true" />
-                          Applying...
-                        </>
-                      ) : (
-                        <>
+                  <div className="scope-apply-footer-wrap">
+                    {showApplyConfirm && selectedCount > 0 ? (
+                      <div
+                        className="scope-confirm-box"
+                        role="region"
+                        aria-label="Confirm scope decisions"
+                        data-testid="scope-apply-confirm-box"
+                      >
+                        <strong>Confirm changes to apply ({selectedCount}):</strong>
+                        <ul className="scope-confirm-list">
+                          {pendingChangeSummaryLines.map((line, i) => (
+                            <li key={i}>{line}</li>
+                          ))}
+                        </ul>
+                        <div className="scope-decision-row">
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            disabled={isApplying}
+                            onClick={handleApplySelected}
+                            data-testid="scope-confirm-apply-btn"
+                          >
+                            {isApplying ? (
+                              <>
+                                <Loader2 size={14} className="spin" aria-hidden="true" />
+                                Applying...
+                              </>
+                            ) : (
+                              <>
+                                <Check size={14} aria-hidden="true" />
+                                Confirm &amp; Apply
+                              </>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            disabled={isApplying}
+                            onClick={() => setShowApplyConfirm(false)}
+                            data-testid="scope-cancel-apply-btn"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="scope-apply-footer">
+                        <span className="approval-hint">
+                          Approved scope is never modified until you choose a decision and confirm
+                          Apply.
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          disabled={selectedCount === 0 || isApplying}
+                          onClick={() => setShowApplyConfirm(true)}
+                          data-testid="scope-apply-decisions-btn"
+                        >
                           <Check size={14} aria-hidden="true" />
                           Apply {selectedCount > 0 ? `${selectedCount} ` : ''}Decision
                           {selectedCount === 1 ? '' : 's'}
-                        </>
-                      )}
-                    </button>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
               </>

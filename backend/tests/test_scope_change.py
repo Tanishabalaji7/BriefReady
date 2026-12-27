@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
+from pypdf import PdfReader
 
 from app.main import app
 from app.schemas.scope_change import (
@@ -343,28 +345,83 @@ def test_apply_decisions_creates_versions_and_diff_shows_exact_changes():
     assert applied_body["version"]["source"] == "change_applied"
 
     updated_approvals = applied_body["analysis"]["approvals_json"]
-    # 1. accept_new added an open item (in unclear_items or missing_items) + linked question
-    new_unclear = [u for u in updated_approvals["unclear_items"] if u.get("from_scope_change")]
+    # 1. accept_new added an open item (in unclear_items or missing_items) + linked question (NEVER Confirmed)
+    new_unclear = [
+        u for u in updated_approvals["unclear_items"]
+        if u.get("from_scope_change") and u.get("ambiguity_tag") != "Contradiction"
+    ]
     assert len(new_unclear) == 1
     assert "blog" in new_unclear[0]["requirement"].lower()
 
-    # 2. accept_change updated wording and reset approved=False, needs_reapproval=True
+    # 2. accept_change updated wording, kept old wording in previous_requirement + history,
+    #    and reset approved=False, needs_reapproval=True
     changed_item = next(
         c for c in updated_approvals["confirmed_items"] if c["id"] == changed_target_id
     )
     assert changed_item["approved"] is False
     assert changed_item["needs_reapproval"] is True
     assert "30 january" in changed_item["requirement"].lower()
+    assert "20 january" in (changed_item.get("previous_requirement") or "").lower()
 
-    # 3. mark_conflict flagged approved item as in_conflict=True and ranked its Contradiction question P1
+    # Verify item needing re-approval does NOT appear under Approved Requirements in exported PDF
+    pdf_resp = client.get(f"/api/history/{record_id}/pdf")
+    assert pdf_resp.status_code == 200
+    pdf_text = "\n".join(page.extract_text() or "" for page in PdfReader(BytesIO(pdf_resp.content)).pages)
+    assert "30 January" not in pdf_text
+
+    # 3. mark_conflict flagged approved item as in_conflict=True, added a Contradiction item,
+    #    and ranked its Contradiction question P1
     conflict_item = next(
         c for c in updated_approvals["confirmed_items"] if c["id"] == conflict_target_id
     )
     assert conflict_item["in_conflict"] is True
+    added_contra_items = [
+        u for u in updated_approvals["unclear_items"]
+        if u.get("ambiguity_tag") == "Contradiction" and u.get("conflicts_with_item_id") == conflict_target_id
+    ]
+    assert len(added_contra_items) == 1
     top_q = updated_approvals["questions"][0]
     assert top_q["priority"] == 1
     assert top_q["category"] == "Contradiction"
-    assert top_q["related_item_id"] == conflict_target_id
+    assert conflict_target_id in top_q["related_item_ids"]
+    assert added_contra_items[0]["id"] in top_q["related_item_ids"]
+
+    # 4. Idempotency: repeating the exact same apply call returns 200 and duplicates NOTHING
+    unclear_count_before = len(updated_approvals["unclear_items"])
+    questions_count_before = len(updated_approvals["questions"])
+    versions_before = len(client.get(f"/api/history/{record_id}/versions").json())
+
+    repeat_resp = client.post(
+        f"/api/history/{record_id}/comparisons/{c2_id}/apply",
+        json={
+            "decisions": [
+                {"result_id": c2_sn, "decision": "accept_new"},
+                {"result_id": c2_sg, "decision": "accept_change"},
+                {"result_id": c2_sc, "decision": "mark_conflict"},
+            ]
+        },
+    )
+    assert repeat_resp.status_code == 200
+    repeat_approvals = repeat_resp.json()["analysis"]["approvals_json"]
+    assert len(repeat_approvals["unclear_items"]) == unclear_count_before
+    assert len(repeat_approvals["questions"]) == questions_count_before
+    assert len(client.get(f"/api/history/{record_id}/versions").json()) == versions_before
+
+    # 5. Reloading the analysis and comparisons from the API shows the exact persisted state
+    reloaded = client.get(f"/api/history/{record_id}").json()
+    reloaded_changed = next(
+        c for c in reloaded["approvals_json"]["confirmed_items"] if c["id"] == changed_target_id
+    )
+    assert reloaded_changed["needs_reapproval"] is True
+    assert reloaded_changed["approved"] is False
+    reloaded_comps = client.get(f"/api/history/{record_id}/comparisons").json()
+    reloaded_c2 = next(c for c in reloaded_comps if c["id"] == c2_id)
+    assert reloaded_c2["status"] == "applied"
+    assert reloaded_c2["decisions_applied"] == {
+        c2_sn: "accept_new",
+        c2_sg: "accept_change",
+        c2_sc: "mark_conflict",
+    }
 
     # Read-only version snapshot v2 still holds the unmodified approved baseline
     v2 = client.get(f"/api/history/{record_id}/versions/2").json()

@@ -2825,6 +2825,36 @@ textarea:focus-visible,
   border-top: 1px solid var(--border-subtle);
 }
 
+.scope-apply-footer-wrap {
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.scope-confirm-box {
+  padding: 0.85rem 0.95rem;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface-subtle);
+  border: 1.5px solid var(--border-brand);
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  font-size: 0.84rem;
+  color: var(--text-primary);
+}
+
+.scope-confirm-list {
+  margin: 0;
+  padding-left: 1.15rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+[data-theme='dark'] .scope-confirm-box {
+  background: var(--panel);
+  border-color: var(--border);
+}
+
 /* Version History Drawer */
 .version-history-drawer {
   width: min(500px, 100vw);

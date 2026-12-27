@@ -92,8 +92,22 @@ describe('ScopeChangePanel', () => {
     fireEvent.click(screen.getByTestId('decision-accept_change-SG1'));
     fireEvent.click(screen.getByTestId('decision-mark_conflict-SC1'));
 
+    // Per-result "Decided" chips appear immediately
+    expect(screen.getByTestId('scope-decided-SN1')).toHaveTextContent('Decided:');
+    expect(screen.getByTestId('scope-decided-SG1')).toHaveTextContent('Decided:');
+    expect(screen.getByTestId('scope-decided-SC1')).toHaveTextContent('Decided:');
+
+    // Clicking Apply Decisions opens confirmation summary showing what will change
     expect(applyBtn).not.toBeDisabled();
     fireEvent.click(applyBtn);
+
+    expect(screen.getByTestId('scope-apply-confirm-box')).toBeInTheDocument();
+    expect(screen.getByTestId('scope-apply-confirm-box')).toHaveTextContent('Needs re-approval');
+    expect(screen.getByTestId('scope-apply-confirm-box')).toHaveTextContent('Contradiction item');
+    expect(onApplyDecisions).not.toHaveBeenCalled();
+
+    // Confirming applies the selected decisions
+    fireEvent.click(screen.getByTestId('scope-confirm-apply-btn'));
 
     await waitFor(() => {
       expect(onApplyDecisions).toHaveBeenCalledWith('comp-1', [

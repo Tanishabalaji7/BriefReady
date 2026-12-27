@@ -635,8 +635,10 @@ def apply_comparison_decisions(
     conflicts_by_id = {it.id: it for it in comp.result.conflicts}
     all_result_ids = set(new_by_id) | set(changed_by_id) | set(conflicts_by_id)
 
-    # Validate every decision before mutating anything
+    # Validate every decision before mutating anything.
+    # Decisions are idempotent: already-applied result IDs are skipped without duplicating items.
     seen_ids: set[str] = set()
+    pending_decisions: list[ScopeDecisionInput] = []
     for dec in decisions:
         rid = dec.result_id.strip()
         if rid in seen_ids:
@@ -644,16 +646,38 @@ def apply_comparison_decisions(
         seen_ids.add(rid)
         if rid not in all_result_ids:
             raise ScopeChangeValidationError(f"Result ID '{rid}' does not exist in this comparison.")
-        if rid in comp.decisions_applied:
-            raise ScopeChangeValidationError(
-                f"Result '{rid}' already has a recorded decision ({comp.decisions_applied[rid]})."
-            )
         if dec.decision == "accept_new" and rid not in new_by_id:
             raise ScopeChangeValidationError(f"accept_new is only valid for New items, not '{rid}'.")
         if dec.decision == "accept_change" and rid not in changed_by_id:
             raise ScopeChangeValidationError(f"accept_change is only valid for Changed items, not '{rid}'.")
         if dec.decision == "mark_conflict" and rid not in conflicts_by_id:
             raise ScopeChangeValidationError(f"mark_conflict is only valid for Conflict items, not '{rid}'.")
+        if rid in comp.decisions_applied:
+            # Already decided — skip for idempotency
+            continue
+        pending_decisions.append(dec)
+
+    # Idempotent repeated call: all submitted result IDs were already applied -> return current state
+    if not pending_decisions:
+        existing_versions = list_versions(analysis_id=analysis_id, user_id=user_id)
+        if existing_versions:
+            latest_ver = existing_versions[0]
+        else:
+            latest_ver = create_version_snapshot(
+                analysis_id=analysis_id,
+                user_id=user_id,
+                result_json=record.result_json,
+                approvals_json=record.approvals_json,
+                title=record.title,
+                status=record.status,
+                source="initial",
+                label="Initial analysis",
+            )
+        return ScopeApplyResponse(
+            comparison=comp,
+            analysis=record,
+            version=latest_ver,
+        )
 
     workspace = _normalize_workspace_state(
         record.result_json, record.approvals_json, title=record.title, status=record.status
@@ -667,7 +691,7 @@ def apply_comparison_decisions(
     applied_counts = {"new": 0, "changed": 0, "conflict": 0, "dismissed": 0}
     priority_one_questions: list[dict[str, Any]] = []
 
-    for dec in decisions:
+    for dec in pending_decisions:
         rid = dec.result_id.strip()
         action = dec.decision
         decisions_applied[rid] = action
@@ -772,6 +796,22 @@ def apply_comparison_decisions(
                     u_it["in_conflict"] = True
                     break
 
+            # Add the conflicting statement as a Contradiction item in unclear_items
+            new_uid = _next_sequential_id(unclear_items, "U")
+            unclear_items.append(
+                {
+                    "id": new_uid,
+                    "requirement": f"Conflicting statement for {item.item_id}: {item.evidence}",
+                    "evidence_phrase": item.evidence,
+                    "ambiguity_tag": "Contradiction",
+                    "explanation": item.explanation,
+                    "start": None,
+                    "end": None,
+                    "from_scope_change": True,
+                    "conflicts_with_item_id": item.item_id,
+                }
+            )
+
             new_qid = _next_sequential_id(questions + priority_one_questions, "Q")
             priority_one_questions.append(
                 {
@@ -780,8 +820,8 @@ def apply_comparison_decisions(
                         f"Your new message states \"{item.evidence}\", which conflicts with "
                         f"\"{item.related_requirement}\" — which one should we follow?"
                     ),
-                    "related_item_id": item.item_id,
-                    "related_item_ids": [item.item_id],
+                    "related_item_id": new_uid,
+                    "related_item_ids": [new_uid, item.item_id],
                     "priority": 1,
                     "reason": item.explanation,
                     "category": "Contradiction",
@@ -806,10 +846,9 @@ def apply_comparison_decisions(
         "approved" if has_approved else "in_review"
     )
 
-    # Determine next comparison status
+    # Mark comparison "applied" when every result has a decision, "pending" otherwise.
     if all_result_ids.issubset(set(decisions_applied.keys())):
-        any_non_dismiss = any(d != "dismiss" for d in decisions_applied.values())
-        next_comp_status: ComparisonStatus = "applied" if any_non_dismiss else "dismissed"
+        next_comp_status: ComparisonStatus = "applied"
     else:
         next_comp_status = "pending"
 
